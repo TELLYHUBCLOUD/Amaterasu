@@ -85,6 +85,7 @@
 - [🌐 FileToLink Streaming Server](#filetolink-streaming-server)
 - [📡 RSS Automation](#rss-automation)
 - [🔑 User Roles & Permissions](#user-roles--permissions)
+- [🗂️ Amaterasu Index — Google Drive Index Generation](#amaterasu-index)
 - [❓ FAQ & Troubleshooting](#faq--troubleshooting)
 
 
@@ -786,7 +787,7 @@ Troubleshooting:
 | `GD_DESP` | `str` | `""` | Description text for the GDrive destination |
 | `IS_TEAM_DRIVE` | `bool` | `False` | Set `True` if `GDRIVE_ID` is a Shared/Team Drive |
 | `STOP_DUPLICATE` | `bool` | `False` | Check for duplicate files on GDrive before uploading |
-| `INDEX_URL` | `str` | `""` | GDrive Index URL for generating direct links |
+| `INDEX_URL` | `str` | `""` | GDrive Index URL for generating direct links — deploy one with [Amaterasu Index](#amaterasu-index) |
 | `USE_SERVICE_ACCOUNTS` | `bool` | `False` | Use Service Account JSON files for GDrive operations |
 
 ### 6. Rclone
@@ -2190,6 +2191,28 @@ This auto-leeches new anime releases in 1080p (mkv or mp4), excluding batch pack
 | **Sudo** | `/addsudo [user_id]` or set `SUDO_USERS` in config | Admin commands: bot settings, authorize, restart, broadcast, logs |
 | **Authorized** | `/authorize [chat_id]` or set `AUTHORIZED_CHATS` in config | All download, leech, search, and user commands |
 | **Unauthorized** | Default | Only `/start` and `/login` (if password is set) |
+
+---
+
+<a id="amaterasu-index"></a>
+
+## 🗂️ Amaterasu Index — Google Drive Index Generation
+
+> [!TIP]
+> **[Amaterasu Index](https://github.com/its-niloy/Amaterasu-Index)** is part of the Amaterasu project: a modern Google Drive index that runs as a single **Cloudflare Worker** — no VPS, no database, no container. Browse, stream and share your Drive files from one `worker.js`.
+
+<p align="center">
+  <a href="https://github.com/its-niloy/Amaterasu-Index"><img src="https://img.shields.io/badge/Amaterasu-Index-F05A28?style=for-the-badge&logo=github&logoColor=white" alt="Amaterasu Index repository"></a>
+  <a href="https://amaterasu-index-generator.vercel.app"><img src="https://img.shields.io/badge/Open_the-Generator-F38020?style=for-the-badge&logo=cloudflare&logoColor=white" alt="Open the Amaterasu Index generator"></a>
+</p>
+
+**Generate your index in three steps:**
+
+1. Open the **[Generator](https://amaterasu-index-generator.vercel.app)** and connect your Google account.
+2. Pick the drives/folders to expose and build your `worker.js` in the browser.
+3. Paste it into the Cloudflare Workers dashboard and press **Deploy**.
+
+Then set the Worker URL as `INDEX_URL` (or the third column of `list_drives.txt`) so every Amaterasu mirror upload comes back with a direct index link. See the [Amaterasu Index README](https://github.com/its-niloy/Amaterasu-Index) for configuration, security and limits.
 
 ---
 
