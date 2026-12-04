@@ -38,6 +38,7 @@ WZGRAM_MEDIA_RESTART_ATTEMPTS = 3
 WZGRAM_MEDIA_RESET_COOLDOWN = 30
 WZGRAM_UPLOAD_PART_ATTEMPTS = 4
 WZGRAM_UPLOAD_STALL_TIMEOUT = 60
+WZGRAM_UPLOAD_FLOOD_RETRIES = 6
 _UPLOAD_STATE = ContextVar("wzgram_upload_state", default=None)
 # Files already on Telegram for the current send, so a rejected send can retry without re-uploading.
 UPLOADED_FILES = ContextVar("wzgram_uploaded_files", default=None)
@@ -143,17 +144,23 @@ class _WzgramUploadPacer:
             rate = int(getenv("WZGRAM_UPLOAD_RATE_BOT", "32"))
             in_flight = 2 * int(getenv("WZGRAM_UPLOAD_POOL_BOT", "8"))
         elif getattr(me, "is_premium", False):
-            rate = int(getenv("WZGRAM_UPLOAD_RATE_PREMIUM", "32"))
+            rate = int(getenv("WZGRAM_UPLOAD_RATE_PREMIUM", "300"))
             in_flight = 2 * Config.WZGRAM_UPLOAD_POOL_PREMIUM
             LOGGER.info(
                 "Premium upload profile: files=1, part_rpcs=%s, part_rate=%s..%s/s, stall_timeout=%ss",
-                max(1, in_flight), rate, max(rate, 64), WZGRAM_UPLOAD_STALL_TIMEOUT,
+                max(1, in_flight), rate, max(rate, 300), WZGRAM_UPLOAD_STALL_TIMEOUT,
             )
         else:
             rate = int(getenv("WZGRAM_UPLOAD_RATE_USER", "32"))
             in_flight = 2 * int(getenv("WZGRAM_UPLOAD_POOL_USER", "12"))
         # Match native upload workers and rate growth while sharing flood cooldowns.
-        ceiling = max(rate, 64) if getattr(me, "is_premium", False) else max(rate, 300)
+        if getattr(me, "is_premium", False):
+            ceiling = max(rate, 300)
+        elif getattr(me, "is_bot", False):
+            ceiling = max(rate, 300)
+        else:
+            # Non-Premium users get FLOOD_PREMIUM_WAIT above WZGram's native 50 parts/s.
+            ceiling = max(rate, 50)
         self.bucket = AdaptiveBucket(rate=rate, ceiling=ceiling, burst=16, step=1.0)
         self.in_flight = Semaphore(max(1, in_flight))
         self.lock = Lock()
@@ -162,13 +169,24 @@ class _WzgramUploadPacer:
     async def invoke(self, operation, query, *args, _session=None, **kwargs):
         if _query_name(query).split(".")[-1] not in {"SaveFilePart", "SaveBigFilePart"}:
             return await operation(query, *args, **kwargs)
+        # Telegram rejected flooded parts, so retry them here instead of burning
+        # WZGram's four per-part attempts; the shared cooldown paces every retry.
+        for flood in range(WZGRAM_UPLOAD_FLOOD_RETRIES + 1):
+            try:
+                return await self._invoke_part(operation, query, *args, _session=_session, **kwargs)
+            except (FloodWait, FloodPremiumWait):
+                if flood >= WZGRAM_UPLOAD_FLOOD_RETRIES:
+                    raise
 
+    async def _invoke_part(self, operation, query, *args, _session=None, **kwargs):
         async with self.in_flight:
             async with self.lock:
                 while True:
                     delay = self.flood_until - monotonic()
                     if delay > 0:
                         await sleep(delay)
+                        # Tokens refilled during the cooldown; spending them at once floods again.
+                        self.bucket._tokens = 0
                         continue
                     await self.bucket.acquire()
                     # Another in-flight RPC can extend the cooldown while admission waits.

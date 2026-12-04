@@ -13,7 +13,7 @@ from os import environ, path, remove
 from pathlib import Path
 from re import compile as re_compile
 from subprocess import run as srun
-from sys import exit
+from sys import executable, exit
 
 from pymongo import AsyncMongoClient
 from pymongo.errors import PyMongoError
@@ -392,7 +392,8 @@ def _update_packages(update_pkgs):
     if as_bool(update_pkgs):
         _LOGGER.info("Updating Packages...")
         pkg_update = srun(
-            ["uv", "pip", "install", "--system", "-U", "-r", "requirements.txt"],
+            # The bot runs from /amaterasuvenv; --system would upgrade a Python it never imports from.
+            ["uv", "pip", "install", "--python", executable, "-U", "-r", "requirements.txt"],
             capture_output=True,
             text=True,
         )

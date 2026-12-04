@@ -326,6 +326,11 @@ async def test_real_zip_routes_head_ranges_restart_expiry_and_access(tmp_path, m
         get_filetolink_playlist=AsyncMock(side_effect=lambda t: playlist if t == token else None)
     )
     monkeypatch.setitem(sys.modules, "bot.helper.ext_utils.db_handler", db)
+    # Real module imports the bot package (uvloop, config boot); none of these links expire.
+    links = ModuleType("bot.helper.ext_utils.stream_links")
+    links.link_gone = lambda doc, now=None: None
+    links.gone_detail = lambda reason: reason
+    monkeypatch.setitem(sys.modules, "bot.helper.ext_utils.stream_links", links)
     server = SimpleNamespace(
         **ns,
         JSONResponse=JSONResponse,

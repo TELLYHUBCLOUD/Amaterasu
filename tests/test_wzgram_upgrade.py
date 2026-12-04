@@ -524,18 +524,26 @@ async def test_premium_pool_caches_started_sockets_if_construction_is_cancelled(
     assert client.media_session_pools[5] == [first]
 
 
-def test_premium_upload_defaults_bound_part_rate_and_worker_window(monkeypatch):
-    monkeypatch.delenv("WZGRAM_UPLOAD_RATE_PREMIUM", raising=False)
+@pytest.mark.parametrize("configured_rate", [None, "48", "600"])
+def test_premium_upload_uses_native_rate_with_bounded_workers_and_flood_backoff(
+    monkeypatch, configured_rate,
+):
+    if configured_rate is None:
+        monkeypatch.delenv("WZGRAM_UPLOAD_RATE_PREMIUM", raising=False)
+    else:
+        monkeypatch.setenv("WZGRAM_UPLOAD_RATE_PREMIUM", configured_rate)
     monkeypatch.delenv("WZGRAM_UPLOAD_POOL_PREMIUM", raising=False)
     pacer = _WzgramUploadPacer(SimpleNamespace(me=SimpleNamespace(is_bot=False, is_premium=True)))
-    assert pacer.bucket.rate == 32
+    rate = int(configured_rate or 300)
+    ceiling = max(rate, 300)
+    assert pacer.bucket.rate == rate
     assert pacer.in_flight._value == 16
-    for _ in range(100):
+    for _ in range(400):
         pacer.bucket._last_up = 0
         pacer.bucket.on_success()
-    assert pacer.bucket.rate == 64
+    assert pacer.bucket.rate == ceiling
     pacer.bucket.on_flood()
-    assert pacer.bucket.rate < 64
+    assert pacer.bucket.rate < ceiling
     reduced = pacer.bucket.rate
     pacer.bucket.on_success()
     assert pacer.bucket.rate == reduced
@@ -1547,7 +1555,8 @@ def test_nonpremium_upload_rate_adapts_upward_and_backs_off_on_flood(monkeypatch
         pacer.bucket._last_up = 0
         pacer.bucket.on_success()
 
-    assert 32 < pacer.bucket.rate <= 300
+    ceiling = 300 if is_bot else 50
+    assert 32 < pacer.bucket.rate <= ceiling
     before_flood = pacer.bucket.rate
     pacer.bucket.on_flood()
     assert pacer.bucket.rate < before_flood
@@ -1555,7 +1564,34 @@ def test_nonpremium_upload_rate_adapts_upward_and_backs_off_on_flood(monkeypatch
     for _ in range(400):
         pacer.bucket._last_up = pacer.bucket._last_down = 0
         pacer.bucket.on_success()
-    assert pacer.bucket.rate == 300
+    assert pacer.bucket.rate == ceiling
+
+
+async def test_flooded_part_retries_after_cooldown_without_spending_native_attempts(monkeypatch):
+    clock = [100.0]
+
+    async def pause(delay):
+        clock[0] += delay
+
+    monkeypatch.setattr(tg_client, "monotonic", lambda: clock[0])
+    monkeypatch.setattr(tg_client, "sleep", pause)
+    pacer = _WzgramUploadPacer(SimpleNamespace(me=SimpleNamespace(is_bot=False, is_premium=False)))
+    part = pyrogram.raw.functions.upload.SaveBigFilePart(
+        file_id=123, file_part=0, file_total_parts=2, bytes=b"part",
+    )
+    operation = AsyncMock(side_effect=[FloodPremiumWait(12), FloodPremiumWait(16), True])
+
+    assert await pacer.invoke(operation, part) is True
+    assert operation.await_count == 3
+    assert clock[0] >= 100 + 13 + 17
+    # The cooldown's refilled burst must not be released all at once.
+    assert pacer.bucket._tokens < 1
+
+    always = AsyncMock(side_effect=FloodPremiumWait(1))
+    with pytest.raises(FloodPremiumWait):
+        await pacer.invoke(always, part)
+    assert always.await_count == tg_client.WZGRAM_UPLOAD_FLOOD_RETRIES + 1
+    assert pacer.in_flight._value == 24 and not pacer.lock.locked()
 
 
 async def test_upload_pacer_fills_native_worker_window_without_serial_admission(monkeypatch):
