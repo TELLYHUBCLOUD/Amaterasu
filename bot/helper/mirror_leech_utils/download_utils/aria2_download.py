@@ -1,22 +1,24 @@
-from aiofiles.os import remove, path as aiopath
-from aiofiles import open as aiopen
+from asyncio import TimeoutError
 from base64 import b64encode
 from contextlib import suppress
-from aiohttp.client_exceptions import ClientError
-from asyncio import TimeoutError
 from urllib.parse import unquote, urlparse
 
-from .... import task_dict_lock, task_dict, LOGGER
+from aiofiles import open as aiopen
+from aiofiles.os import path as aiopath
+from aiofiles.os import remove
+from aiohttp.client_exceptions import ClientError
+
+from .... import LOGGER, task_dict, task_dict_lock
 from ....core.config_manager import Config
-from ....core.torrent_manager import TorrentManager, is_metadata, aria2_name
+from ....core.torrent_manager import TorrentManager, aria2_name, is_metadata
 from ...ext_utils.bot_utils import (
     bt_selection_buttons,
     get_download_user_agent,
     parse_download_headers,
 )
-from ...ext_utils.task_manager import check_running_tasks
+from ...ext_utils.task_manager import check_blacklisted_keywords, check_running_tasks
 from ...mirror_leech_utils.status_utils.aria2_status import Aria2Status
-from ...telegram_helper.message_utils import send_status_message, send_message
+from ...telegram_helper.message_utils import send_message, send_status_message
 
 
 def _sourceforge_filename(link):
@@ -49,6 +51,16 @@ async def add_aria2_download(
     ):
         if notify_error:
             await listener.on_download_error("Torrent and magnet downloads are disabled.")
+        return False
+    is_bl, bl_kw = await check_blacklisted_keywords(
+        listener, listener.name or listener.link
+    )
+    if is_bl:
+        # Cancel first so the yt-dlp fallback path does not retry a blacklisted link.
+        listener.is_cancelled = True
+        await listener.on_download_error(
+            f"Task cancelled! Name/Link contains blacklisted keyword: {bl_kw}"
+        )
         return False
     a2c_opt = {"dir": dpath}
     if listener.name:

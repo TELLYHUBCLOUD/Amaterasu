@@ -2,13 +2,11 @@ use pyo3::exceptions::PyIOError;
 use pyo3::prelude::*;
 use pyo3::types::PyModule;
 use regex::Regex;
-use sha2::{Digest, Sha256};
 use std::fs::File;
-use std::io::{self, Read, Write};
+use std::io;
 use std::path::PathBuf;
 use std::sync::LazyLock;
 
-mod crypto_ige;
 mod media_probe;
 
 fn patterns(values: &[&str]) -> Vec<Regex> {
@@ -96,44 +94,6 @@ fn parse_release_metadata(py: Python<'_>, filename: &str, stem: &str) -> Release
 }
 
 #[pyfunction]
-fn batch_parse_filenames(py: Python<'_>, filenames: Vec<(String, String)>) -> Vec<Release> {
-    py.detach(|| {
-        filenames
-            .iter()
-            .map(|(filename, stem)| parse(filename, stem))
-            .collect()
-    })
-}
-
-fn join(parts: Vec<PathBuf>, output: PathBuf) -> io::Result<(u64, String, String)> {
-    let mut output = File::create_new(output)?;
-    let mut total = 0;
-    let mut sha = Sha256::new();
-    let mut crc = crc32fast::Hasher::new();
-    let mut buffer = vec![0; 1024 * 1024];
-    for part in parts {
-        let mut input = File::open(part)?;
-        loop {
-            let len = input.read(&mut buffer)?;
-            if len == 0 {
-                break;
-            }
-            let bytes = &buffer[..len];
-            output.write_all(bytes)?;
-            sha.update(bytes);
-            crc.update(bytes);
-            total += len as u64;
-        }
-    }
-    output.sync_all()?;
-    Ok((
-        total,
-        format!("{:x}", sha.finalize()),
-        format!("{:08X}", crc.finalize()),
-    ))
-}
-
-#[pyfunction]
 fn join_files(py: Python<'_>, parts: Vec<PathBuf>, output: PathBuf) -> PyResult<u64> {
     py.detach(move || -> io::Result<u64> {
         let mut output = File::create_new(output)?;
@@ -147,27 +107,14 @@ fn join_files(py: Python<'_>, parts: Vec<PathBuf>, output: PathBuf) -> PyResult<
     .map_err(|error| PyIOError::new_err(error.to_string()))
 }
 
-#[pyfunction]
-fn join_and_hash_files(
-    py: Python<'_>,
-    parts: Vec<PathBuf>,
-    output: PathBuf,
-) -> PyResult<(u64, String, String)> {
-    py.detach(move || join(parts, output))
-        .map_err(|error| PyIOError::new_err(error.to_string()))
-}
-
 #[pymodule]
 fn amaterasu_rs(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_function(wrap_pyfunction!(parse_release_metadata, module)?)?;
-    module.add_function(wrap_pyfunction!(batch_parse_filenames, module)?)?;
     module.add_function(wrap_pyfunction!(join_files, module)?)?;
-    module.add_function(wrap_pyfunction!(join_and_hash_files, module)?)?;
     module.add_function(wrap_pyfunction!(
         media_probe::probe_container_header,
         module
     )?)?;
-    module.add_function(wrap_pyfunction!(crypto_ige::aes256_ige_in_place, module)?)?;
     Ok(())
 }
 

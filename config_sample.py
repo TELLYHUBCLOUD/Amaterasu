@@ -11,6 +11,11 @@ DATABASE_URL = ""
 # 2. TELEGRAM CLIENT & SESSIONS
 # ==========================================
 USER_SESSION_STRING = ""
+# Per-user sessions (/usetting > Misc > User Session): unlock lifetime of a
+# key in seconds, idle seconds before a user client stops, max live clients.
+USER_SESSION_KEY_TTL = 43200
+USER_SESSION_IDLE = 600
+USER_SESSION_MAX_CLIENTS = 8
 HELPER_TOKENS = ""
 # Reuse HELPER_TOKENS as FileToLink stream workers. Set False when helper
 # bots do not have access to the effective BIN channel.
@@ -24,6 +29,8 @@ HELPER_USER_PROXIES = ""
 DEFAULT_LANG = ""
 TG_PROXY = {}
 BOT_PM = False
+# Deliver finished files and links only to the user's bot PM; groups keep the status.
+PRIVATE_OUTPUT = False
 BOT_MAX_TASKS = 10
 USER_MAX_TASKS = 3
 USER_TIME_INTERVAL = 0
@@ -47,6 +54,9 @@ BANNED_CHANNELS = ""
 DEFAULT_UPLOAD = ""  # gd, rc, or mega
 AS_DOCUMENT = False
 EQUAL_SPLITS = False
+MEDIA_SPLIT = True  # False: binary chunks (.mkv.001) instead of FFmpeg parts
+SMART_AUTORENAME = False
+AUTO_THUMBNAIL = False
 MEDIA_GROUP = False
 TRANSMISSION_MODE = "both"
 USE_HYPER = True
@@ -59,6 +69,8 @@ LEECH_FONT = ""
 LEECH_CAPTION = ""
 THUMBNAIL_LAYOUT = ""
 EXCLUDED_EXTENSIONS = ""
+# Space-separated keywords; tasks whose name or link contains one are cancelled.
+BLACKLISTED_KEYWORDS = ""
 
 # DDL / Uphoster destinations
 GOFILE_API = ""
@@ -77,6 +89,7 @@ GDRIVE_ID = ""
 GD_DESP = ""
 IS_TEAM_DRIVE = False
 STOP_DUPLICATE = False
+STOP_DUPLICATE_MIN_SIZE = 0  # Minimum size in MB to enforce stop duplicate check (0 = check all sizes, e.g. 100 to skip < 100MB)
 INDEX_URL = ""
 USE_SERVICE_ACCOUNTS = False
 WEB_ACCESS_PASSWORD = ""  # Secret for deriving proxy passwords. Logs derived passwords at startup.
@@ -91,6 +104,10 @@ SHOW_CLOUD_LINK = False
 RCLONE_SERVE_PORT = 0
 RCLONE_SERVE_USER = ""
 RCLONE_SERVE_PASS = ""
+RCLONE_USE_REMOTE_PREFIX = True  # Serve links as URL/remote/path
+# Rclone library (/list Rclone, /latest, /rclstorage, /rcldelete)
+RCLONE_REMOTE = ""  # e.g. "myremote:" or "myremote:Media/"
+REMOTE_BASE_PATH = ""
 
 # ==========================================
 # 7. DOWNLOAD ENGINE LIMITS & CONFIGS
@@ -101,9 +118,16 @@ MEGA_LIMIT = 0
 TERABOX_ENABLED = True
 TERABOX_LIMIT = 0
 TORRENT_LIMIT = 0
+SEEDR_LIMIT = 0
 GD_DL_LIMIT = 0
 RC_DL_LIMIT = 0
 CLONE_LIMIT = 0
+# Telegram clone (/clone t.me link): max messages per task (0 = unlimited)
+# and default filters (doc | med | all, extensions, {'mn','xn','mc','xc'} regex).
+CLONE_TG_LIMIT = 10000
+CLONE_CONTENT_TYPE = "all"
+CLONE_EXCLUDED_EXTENSIONS = ""
+CLONE_FILTERS = {}
 JD_LIMIT = 0
 NZB_LIMIT = 0
 YTDLP_LIMIT = 0
@@ -119,6 +143,8 @@ STORAGE_LIMIT = 0
 DISABLE_TORRENTS = False
 DISABLE_SEED = False
 TORRENT_TIMEOUT = 0
+# Share of current free storage staged torrents (/qbstreammirror) may use. 1-100.
+STAGED_TORRENT_STORAGE_PERCENT = 50
 BASE_URL = ""
 WEB_PINCODE = False
 AMATERASU_WEB_SECRET = ""
@@ -133,6 +159,13 @@ JD_EMAIL = ""
 JD_PASS = ""
 MEGA_EMAIL = ""
 MEGA_PASSWORD = ""
+# Seedr (magnet mirroring via seedr.cc, -seedr flag and /seedrlink)
+SEEDR_EMAIL = ""
+SEEDR_PASSWORD = ""
+SEEDR_DELETE_FOLDER = False
+# AllDebrid (-ad flag). Falls back to DEBRID_LINK_API="ad:KEY" when empty.
+ALLDEBRID_API_KEY = ""
+ALLDEBRID_NO_SEED_TIMEOUT = 180
 DISABLE_MEGA = False
 DISABLE_JD = False
 DISABLE_NZB = False
@@ -152,6 +185,8 @@ INSTADL_API = ""
 # Required for the jiodrive scraper to authenticate against jiodrive.xyz.
 # Leave empty to disable jiodrive link resolution (default-off).
 JIODRIVE_TOKEN = ""
+# TMDb v3 API key or v4 Read Access Token (AUTO_THUMBNAIL, SMART_AUTORENAME)
+TMDB_ACCESS_TOKEN = ""
 HYDRA_IP = ""
 HYDRA_API_KEY = ""
 
@@ -176,6 +211,11 @@ AUTHOR_URL = ""
 LEECH_DUMP_CHAT = ""
 # Use LEECH_DUMP_CHAT as FileToLink storage instead of BIN_CHANNEL.
 USE_LEECH_DUMP_AS_BIN_CHANNEL = False
+# Auto-leech direct media links posted by users who enabled it in /usetting.
+# AUTO_LEECH_CHATS: space-separated chat IDs (empty = every authorized chat).
+AUTO_LEECH = False
+AUTO_LEECH_CHATS = ""
+AUTO_LEECH_MAX_LINKS = 10
 LINKS_LOG_ID = ""
 MIRROR_LOG_ID = ""
 PROGRESS_BAR = "█:░"
@@ -256,6 +296,14 @@ DISABLE_FF_MODE = False
 DISABLE_RSS = False
 DISABLE_SEARCH = False
 DISABLE_YTDLP = False
+DISABLE_SEEDR = False
+DISABLE_STREAM = False
+DISABLE_PLUGINS = False
+PLUGIN_INDEXES = []
+KUMA_URL = ""
+# Memory
+MEM_BUDGET = 0
+MEM_DEEP_STATS = False
 CPU_LIMIT = 20
 THROTTLE_SERVICES = "auto"
 UPSTREAM_REPO = "https://github.com/its-niloy/Amaterasu"
@@ -284,6 +332,11 @@ RSS_SIZE_LIMIT = 0
 # Torrent Search
 SEARCH_API_LINK = ""
 SEARCH_LIMIT = 0
+# Jackett / Prowlarr search (Optional: leave empty to use qBittorrent search plugins)
+JACKETT_URL = ""
+JACKETT_API_KEY = ""
+JACKETT_SEARCH_LIMIT = 10
+JACKETT_SERIES_COOLDOWN = 180
 SEARCH_PLUGINS = [
     "https://raw.githubusercontent.com/qbittorrent/search-plugins/master/nova3/engines/piratebay.py",
     "https://raw.githubusercontent.com/qbittorrent/search-plugins/master/nova3/engines/limetorrents.py",

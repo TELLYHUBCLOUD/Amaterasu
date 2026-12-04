@@ -7,8 +7,8 @@ from .... import (
 )
 from ...ext_utils.task_manager import (
     check_running_tasks,
-    stop_duplicate_check,
     limit_checker,
+    stop_duplicate_check,
 )
 from ...listeners.direct_listener import DirectListener
 from ...mirror_leech_utils.status_utils.direct_status import DirectStatus
@@ -30,8 +30,8 @@ async def add_direct_download(listener, path):
 
     # Phase 2.3 — disk space pre-check. Fail fast with a clear message
     # instead of failing mid-download with a confusing OSError.
-    from ...ext_utils.disk_utils import check_disk_space, format_bytes
     from .... import DOWNLOAD_DIR
+    from ...ext_utils.disk_utils import check_disk_space, format_bytes
     if listener.size and not check_disk_space(listener.size, DOWNLOAD_DIR):
         from ...ext_utils.disk_utils import get_free_space_gb
         free_gb = get_free_space_gb(DOWNLOAD_DIR)

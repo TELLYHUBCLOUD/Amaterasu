@@ -1,31 +1,33 @@
-from aiofiles.os import remove, path as aiopath
-from aiofiles import open as aiopen
-from asyncio import create_task, sleep, TimeoutError
+from asyncio import TimeoutError, create_task, sleep
 from contextlib import suppress
+
+from aiofiles import open as aiopen
+from aiofiles.os import path as aiopath
+from aiofiles.os import remove
+from aiohttp.client_exceptions import ClientError
 from aioqbt.api import AddFormBuilder
 from aioqbt.exc import AQError
-from aiohttp.client_exceptions import ClientError
 
 from .... import (
-    task_dict,
-    task_dict_lock,
     LOGGER,
     qb_listener_lock,
     qb_torrents,
+    task_dict,
+    task_dict_lock,
 )
 from ....core.config_manager import Config
 from ....core.torrent_manager import TorrentManager
 from ...ext_utils.bot_utils import bt_selection_buttons
 from ...ext_utils.merge_order import episode_sort_key
-from ...ext_utils.task_manager import check_running_tasks
+from ...ext_utils.task_manager import check_blacklisted_keywords, check_running_tasks
 from ...listeners.qbit_listener import on_download_start
-from ..qbit_compat import PAUSED_STATES, is_metadata_state
 from ...mirror_leech_utils.status_utils.qbit_status import QbittorrentStatus
 from ...telegram_helper.message_utils import (
-    send_message,
     delete_message,
+    send_message,
     send_status_message,
 )
+from ..qbit_compat import PAUSED_STATES, is_metadata_state
 
 """
 Only v1 torrents
@@ -75,6 +77,14 @@ async def _discard_torrents(tag, sweep=0):
 async def add_qb_torrent(listener, path, ratio, seed_time):
     if Config.DISABLE_TORRENTS:
         await listener.on_download_error("Torrents are disabled in the configuration.")
+        return
+    is_bl, bl_kw = await check_blacklisted_keywords(
+        listener, listener.name or listener.link
+    )
+    if is_bl:
+        await listener.on_download_error(
+            f"Task cancelled! Name/Link contains blacklisted keyword: {bl_kw}"
+        )
         return
     try:
         form = AddFormBuilder.with_client(TorrentManager.qbittorrent)

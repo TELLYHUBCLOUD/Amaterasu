@@ -38,7 +38,7 @@ func main() {
 	defer stop()
 	e := mtproto.New(ctx)
 	stream := stream206.New(e)
-	streamServer := &http.Server{Handler: stream, ReadHeaderTimeout: 5 * time.Second, IdleTimeout: 30 * time.Second, MaxHeaderBytes: 16 * 1024}
+	streamServer := &http.Server{Handler: stream, ReadHeaderTimeout: 5 * time.Second, IdleTimeout: 30 * time.Second, MaxHeaderBytes: 64 * 1024} // also fronts the web UI, so allow its cookies
 	var streamMu sync.Mutex
 	var streamListener net.Listener
 	mux := http.NewServeMux()
@@ -77,6 +77,17 @@ func main() {
 	})
 	mux.HandleFunc("POST /v1/stream", e.Stream)
 	mux.HandleFunc("POST /v1/cooldown", e.Cooldown)
+	mux.HandleFunc("POST /v1/stream/forget", func(w http.ResponseWriter, r *http.Request) {
+		var body struct {
+			Key string `json:"key"`
+		}
+		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1024)).Decode(&body); err != nil || body.Key == "" {
+			http.Error(w, "invalid key", http.StatusBadRequest)
+			return
+		}
+		stream.Forget(body.Key)
+		w.WriteHeader(http.StatusNoContent)
+	})
 	tasks := ipc.NewTasks(ctx)
 	mux.HandleFunc("POST /v1/tasks/hyperdl", tasks.Submit(e.Download))
 	mux.HandleFunc("POST /v1/tasks/hyperul", tasks.Submit(e.Upload))

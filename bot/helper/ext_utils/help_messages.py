@@ -20,8 +20,60 @@ yt = """<b>Send link along with command line</b>:
 Check here all supported <a href='https://github.com/yt-dlp/yt-dlp/blob/master/supportedsites.md'>SITES</a>
 Check all yt-dlp api options from this <a href='https://github.com/yt-dlp/yt-dlp/blob/master/yt_dlp/YoutubeDL.py#L212'>FILE</a> or use this <a href='https://t.me/mltb_official_channel/177'>script</a> to convert cli arguments to api options."""
 
-clone = """Send Gdrive|Gdot|Filepress|Filebee|Appdrive|Gdflix link or rclone path along with command or by replying to the link/rc_path by command.
-Use -sync to use sync method in rclone. Example: /cmd rcl/rclone_path -up rcl/rclone_path/rc -sync"""
+clone = """Send Gdrive|Gdot|Filepress|Filebee|Appdrive|Gdflix link, an rclone path, or a telegram message link along with command or by replying to the link/rc_path by command.
+Use -sync to use sync method in rclone. Example: /cmd rcl/rclone_path -up rcl/rclone_path/rc -sync
+A t.me link copies messages between chats instead, see the Telegram page."""
+
+tg_clone = """<b>Telegram Clone</b>
+Send a telegram message link to copy it into one or more chats. No download,
+nothing touches disk.
+
+/cmd https://t.me/c/1234567/120 -ud A
+/cmd https://t.me/c/1234567/120-260 -ud A B -100987654321
+/cmd https://t.me/channel/55-90 -ud A -ct med -xn sample
+
+<b>Destinations</b>: -ud
+Space or comma separated. Each one is looked up by name in your Leech Dumps
+(Leech Settings, -ud all picks every dump) before being treated as a raw id,
+@username, pm, or id|topic_id. Duplicates are dropped.
+With no -ud the destinations from Clone Settings are used, then LEECH_DUMP_CHAT.
+
+<b>Content type</b>: -ct doc | med | all
+doc keeps documents only, med keeps video/audio/photo/animation/voice only.
+Note this is not -doc/-med, which control how a leech is uploaded.
+
+<b>Excluded extensions</b>: -ex mkv srt
+Separate from the leech EXCLUDED_EXTENSIONS, so filtering a clone never
+changes what a leech skips.
+
+<b>Regex</b>: -mn -xn -mc -xc
+-mn keeps names matching, -xn drops names matching, -mc and -xc do the same
+against the caption. All four are case insensitive and are anded together.
+A message with no filename never matches -mn, so an include pattern drops
+photos and text.
+Arguments are joined by single spaces, so write \\s+ rather than a run of
+spaces, and wrap a pattern containing a flag lookalike in brackets:
+-mn [S01 -e 720p]
+
+<b>Forward</b>: -fwd
+Forward instead of copy, keeping the "forwarded from" header. Ranges are
+sent in batches of 100, so this is much cheaper for a large set.
+
+<b>Restricted content</b>
+Chats that forbid forwarding are skipped and tallied, and the report tells
+you which ranges to fetch with /leech instead. Three restricted messages in
+a row stops the task only while nothing has copied yet, so a chat that
+forbids forwarding outright costs three calls rather than the whole range.
+Once anything has copied the rest of the range is always walked, since a
+protected message there is a per message setting, not a chat wide one.
+
+<b>Large ranges</b>
+Messages are fetched 200 at a time and copied as they arrive, so a range of
+any size uses the same memory and starts moving immediately. The cap is
+CLONE_TG_LIMIT, 10000 by default, 0 for no cap. After a flood wait the task
+slows itself down and speeds back up once Telegram stops complaining.
+-fwd is far cheaper for a big set: it sends 100 ids per call rather than
+one call per message."""
 
 new_name = """<b>New Name</b>: -n
 
@@ -258,6 +310,10 @@ convert_media = """<b>Convert Media</b>: -ca -cv
 /cmd link -ca mp3 + flac ogg (convert only flac and ogg audios to mp3)
 /cmd link -cv mkv - webm flv (convert all videos to mp4 except webm and flv)"""
 
+skip_duplicate = """<b>Skip Stop Duplicate</b>: -ssd or -dup
+/cmd link -ssd (bypass stop duplicate check for this task)
+/cmd link -dup (alias for -ssd)"""
+
 force_start = """<b>Force Start</b>: -f -fd -fu
 /cmd link -f (force download and upload)
 /cmd link -fd (force download only)
@@ -282,6 +338,15 @@ If DEFAULT_UPLOAD is `gd` then you can pass up: `rc` to upload to RCLONE_PATH.
 /cmd rcl or rclone_path -up rclone_path or rc or rcl
 /cmd mrcc:rclone_path -up rcl or rc(if you have add rclone path from usetting) (to use user config)
 You can simply edit using owner/user config from usetting without adding mrcc: before the path"""
+
+skip_smart_autorename = """<b>Skip Smart Auto Rename</b>: -ssar
+/cmd link -ssar (bypass smart auto renaming for this task and keep original file names)"""
+
+media_id = """<b>IMDb / TMDb ID Override</b>: -id (Leech only)
+Force a clickable IMDb/TMDb link in the upload caption and override Smart Auto Rename lookup:
+/leech link -id tt18224594
+/leech link -id https://www.imdb.com/title/tt11912196/
+/leech link -id https://www.themoviedb.org/tv/12345"""
 
 name_swap = r"""<b>Name Substitution</b>: -ns
 /cmd link -ns script/code/s | mirror/leech | tea/ /s | clone | cpu/ | \[mltb\]/mltb | \\text\\/text/s
@@ -371,6 +436,9 @@ YT_HELP_DICT = {
     "Screenshot": screenshot,
     "Convert-Media": convert_media,
     "Force-Start": force_start,
+    "Skip-Duplicate": skip_duplicate,
+    "Skip-SmartAutoRename": skip_smart_autorename,
+    "Media-ID": media_id,
     "Name-Swap": name_swap,
     "TG-Transmission": transmission,
     "Thumb-Layout": thumbnail_layout,
@@ -380,6 +448,30 @@ YT_HELP_DICT = {
     "Encode": encode_msg,
     "Merge-Videos": merge_video,
 }
+
+alldebrid_arg = """<b>AllDebrid Unlock</b>: -ad
+
+/cmd link -ad
+Resolves filehost links (1fichier, rapidgator, mega, etc.) via the
+AllDebrid API before handing off to the existing direct downloader.
+
+Magnet/torrent inputs are also routed through AllDebrid when -ad
+is set: the bot uploads the magnet (or replied <code>.torrent</code>
+file), waits for AllDebrid to finish torrenting, then downloads each
+file directly from AllDebrid CDNs. This bypasses aria2/qBittorrent
+entirely so dead torrents finish faster on a debrid plan.
+
+Requires <code>ALLDEBRID_API_KEY</code> (or <code>DEBRID_LINK_API</code> set to <code>ad:KEY</code>) in the bot configuration."""
+
+seedr_arg = """<b>Seedr Cloud</b>: -seedr
+
+/cmd magnet -seedr
+Sends the magnet to your Seedr.cc cloud account, waits for it to
+finish there, then downloads the finished files over plain HTTP.
+Useful when the torrent is slow or blocked on your server.
+
+Only works with magnet links and .torrent URLs.
+Set SEEDR_EMAIL and SEEDR_PASSWORD in /usetting or the bot config."""
 
 MIRROR_HELP_DICT = {
     "main": mirror,
@@ -405,8 +497,11 @@ MIRROR_HELP_DICT = {
     "Screenshot": screenshot,
     "Convert-Media": convert_media,
     "Force-Start": force_start,
+    "Skip-Duplicate": skip_duplicate,
     "YT-DLP-Fallback": ytdlp_fallback,
     "User-Download": user_download,
+    "Skip-SmartAutoRename": skip_smart_autorename,
+    "Media-ID": media_id,
     "Name-Swap": name_swap,
     "TG-Transmission": transmission,
     "Thumb-Layout": thumbnail_layout,
@@ -415,14 +510,18 @@ MIRROR_HELP_DICT = {
     "Metadata": metadata,
     "Encode": encode_msg,
     "Merge-Videos": merge_video,
+    "AllDebrid": alldebrid_arg,
+    "Seedr": seedr_arg,
 }
 
 CLONE_HELP_DICT = {
     "main": clone,
     "Multi-Link": multi_link,
     "Bulk": bulk,
+    "Skip-Duplicate": skip_duplicate,
     "Gdrive": gdrive,
     "Rclone": rclone_cl,
+    "Telegram": tg_clone,
 }
 
 RSS_HELP_MESSAGE = """
@@ -465,12 +564,16 @@ def get_bot_commands():
         "Login": "[password] Login to the bot when password access is enabled",
         "Mirror": "[link/file] Mirror to Upload Destination",
         "QbMirror": "[magnet/torrent] Mirror to Upload Destination using qbit",
+        "QbStreamMirror": "[magnet/torrent] Storage-safe staged qbit mirror",
         "JdMirror": "[link/file] Mirror using JDownloader",
         "NzbMirror": "[nzb] Mirror using Sabnzbd",
         "Ytdl": "[link] Mirror YouTube, m3u8, Social Media and yt-dlp supported urls",
         "UpHoster": "[link/file] Upload to DDL Servers",
         "Leech": "[link/file] Leech files to Upload to Telegram",
         "QbLeech": "[magnet/torrent] Leech files to Upload to Telegram using qbit",
+        "QbStreamLeech": "[magnet/torrent] Storage-safe staged qbit leech",
+        "SeedrLink": "[magnet/torrent] Get direct Seedr HTTP download links",
+        "SeedrClean": "Clean or delete active Seedr cloud downloads",
         "JdLeech": "[link/file] Leech to Telegram using JDownloader",
         "NzbLeech": "[nzb] Leech to Telegram using Sabnzbd",
         "YtdlLeech": "[link] Leech YouTube, m3u8, Social Media and yt-dlp supported urls",
@@ -480,8 +583,13 @@ def get_bot_commands():
         "Count": "[link] Count no. of files/folders in GDrive",
         "Delete": "[link] Delete a file or folder from Google Drive",
         "Purge": "[SUDO] Bulk cleanup/delete contents from Google Drive",
-        "List": "[query] Search any Text which is available in GDrive",
-        "Search": "[query] Search torrents via Qbit Plugins",
+        "List": "[query] Search any Text which is available in GDrive or Rclone Remotes",
+        "RcRefreshIndex": "[SUDO] Refresh Rclone Remote Index",
+        "Recent": "Get your recent Rclone search queries",
+        "Latest": "Get latest files/folders from Rclone Remotes",
+        "RclStorage": "Get rclone storage info",
+        "RclDelete": "[query] Delete files/folders from rclone",
+        "Search": "[query] Search torrents via Jackett / Qbit Plugins",
         "Users": "[SUDO] View authorized and sudo users",
         "CancelTask": "[gid/reply] Cancel a running task",
         "MediaInfo": "[reply/link] Get MediaInfo of the Target Media",
@@ -505,6 +613,7 @@ def get_bot_commands():
         "Exec": "[OWNER] Run Python code",
         "ClearLocals": "[OWNER] Clear stored exec variables",
         "GenPyroSess": "Open your private Telegram session generator",
+        "LockSession": "Lock your user session for safety",
         "TokenGen": "Create or download your private Google Drive token.pickle",
         "Authorize": "[SUDO] Authorize a user or chat",
         "UnAuthorize": "[SUDO] Remove authorization from a user or chat",
@@ -516,6 +625,7 @@ def get_bot_commands():
         "CategorySelect": "Select an upload destination category",
         "GDClean": "[SUDO] Clean duplicate or unwanted Drive files",
         "Plugins": "[SUDO] Manage bot plugins",
+        "Memory": "[SUDO] Memory usage, caches and an allocation profiler",
         "SpeedTest": "Test server download, upload, ping, and network details",
         "Telegraph": "[reply] Upload Image/Video (under 5MB) to Telegraph",
         "FileToLink": "[reply/batch] Generate direct stream and download links for media files",
@@ -578,6 +688,11 @@ def get_help_string():
             help_lines.append(f"{cmd_str}: Start mirroring to cloud.")
         elif key == "QbMirror":
             help_lines.append(f"{cmd_str}: Start Mirroring to cloud using qBittorrent.")
+        elif key == "QbStreamMirror":
+            help_lines.append(
+                f"{cmd_str}: Download fitting torrent files in batches, upload, then delete them. "
+                "Each selected file must fit local free storage; seeding and processing flags are unsupported."
+            )
         elif key == "JdMirror":
             help_lines.append(f"{cmd_str}: Start Mirroring to cloud using JDownloader.")
         elif key == "NzbMirror":
@@ -590,6 +705,13 @@ def get_help_string():
             help_lines.append(f"{cmd_str}: Start leeching to Telegram.")
         elif key == "QbLeech":
             help_lines.append(f"{cmd_str}: Start leeching using qBittorrent.")
+        elif key == "QbStreamLeech":
+            help_lines.append(
+                f"{cmd_str}: Storage-safe staged qBittorrent leech to Telegram. "
+                "Each selected file must fit local free storage."
+            )
+        elif key == "SeedrLink":
+            help_lines.append(f"{cmd_str}: Get direct Seedr HTTP download links.")
         elif key == "JdLeech":
             help_lines.append(f"{cmd_str}: Start leeching using JDownloader.")
         elif key == "NzbLeech":
@@ -598,7 +720,7 @@ def get_help_string():
             help_lines.append(f"{cmd_str}: Leech yt-dlp supported link.")
         elif key == "Clone":
             help_lines.append(
-                f"{cmd_str} [drive_url]: Copy file/folder to Google Drive."
+                f"{cmd_str} [drive_url|t.me link]: Copy to Google Drive, or Telegram messages to other chats."
             )
         elif key == "Count":
             help_lines.append(
@@ -627,9 +749,13 @@ def get_help_string():
         elif key == "CancelAll":
             help_lines.append(f"{cmd_str} [query]: Cancel all [status] tasks.")
         elif key == "List":
-            help_lines.append(f"{cmd_str} [query]: Search in Google Drive(s).")
+            help_lines.append(
+                f"{cmd_str} [query]: Search in Google Drive(s) or Rclone Remotes."
+            )
         elif key == "Search":
-            help_lines.append(f"{cmd_str} [query]: Search for torrents with API.")
+            help_lines.append(
+                f"{cmd_str} [query]: Search torrents via Jackett / API / Plugins with Mirror/Leech buttons."
+            )
         elif key == "MediaInfo":
             help_lines.append(f"{cmd_str} [query]: Get media info.")
         elif key == "Status":
@@ -689,6 +815,10 @@ def get_help_string():
         elif key == "GenPyroSess":
             help_lines.append(
                 f"{cmd_str}: Open your private Telegram session generator."
+            )
+        elif key == "LockSession":
+            help_lines.append(
+                f"{cmd_str}: Purge your unlocked user session key from memory."
             )
         elif key == "TokenGen":
             help_lines.append(

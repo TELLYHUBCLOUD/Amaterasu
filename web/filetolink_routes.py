@@ -83,6 +83,11 @@ async def _playlist(token):
     playlist = await database.get_filetolink_playlist(token)
     if not playlist:
         raise HTTPException(404, "Playlist does not exist")
+    from bot.helper.ext_utils.stream_links import gone_detail, link_gone
+
+    reason = link_gone(playlist)
+    if reason:
+        raise HTTPException(410, gone_detail(reason))
     if not playlist.get("items") or any(
         verify_route_token(item.get("token"), server._web_secret(), "stream") is None
         for item in playlist["items"]
@@ -90,7 +95,13 @@ async def _playlist(token):
         raise HTTPException(
             403, "Playlist access is no longer valid. Generate a new playlist in the bot."
         )
-    return playlist
+    live = [
+        item for item in playlist["items"]
+        if not link_gone(await server._link_record(item["token"]))
+    ]
+    if not live:
+        raise HTTPException(410, gone_detail("deleted"))
+    return {**playlist, "items": live}
 
 
 async def _archive_source(item):

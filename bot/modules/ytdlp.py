@@ -310,6 +310,8 @@ class YtDlp(TaskListener):
 
         args = {
             "-doc": False,
+            "-ssar": False,
+            "-id": "",
             "-med": False,
             "-s": False,
             "-b": False,
@@ -318,6 +320,8 @@ class YtDlp(TaskListener):
             "-ss": False,
             "-f": False,
             "-fd": False,
+            "-ssd": False,
+            "-dup": False,
             "-fu": False,
             "-hl": False,
             "-bt": False,
@@ -416,10 +420,16 @@ class YtDlp(TaskListener):
         self.screen_shots = args["-ss"]
         self.force_run = args["-f"]
         self.force_download = args["-fd"]
+        self.skip_stop_duplicate = args["-ssd"] or args["-dup"]
         self.force_upload = args["-fu"]
         self.convert_audio = args["-ca"]
         self.convert_video = args["-cv"]
         self.name_swap = args["-ns"]
+        self.custom_name = args["-n"]
+        self.skip_smart_autorename = args["-ssar"]
+        if self.skip_smart_autorename:
+            self.smart_autorename = False
+        self.media_id = str(args["-id"] or "").strip() if self.is_leech else ""
         self.hybrid_leech = args["-hl"]
         self.thumbnail_layout = args["-tl"]
         self.as_doc = args["-doc"]

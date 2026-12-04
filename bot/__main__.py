@@ -28,6 +28,7 @@ for _h in getLogger().handlers:
 from .core.tg_client import TgClient
 
 _clean_task = None
+_kuma_task = None
 
 STARTUP_BANNER = r"""
 ╔════════════════════════════════════════════════════════════════════════════════════════════╗
@@ -197,6 +198,9 @@ async def main():
     create_tracked_task(telegraph.create_account())
     create_tracked_task(rclone_serve_booter())
     create_tracked_task(search_images())
+    from .helper.ext_utils.session_vault import SessionReaper
+
+    SessionReaper.start()
     # Phase 1.7 — start tunnel monitor for Cloudflare quick tunnel URL
     # persistence. Watches /data/tunnel_url.txt and propagates new URLs
     # to Config.BASE_URL, MongoDB, and owner DM.
@@ -215,6 +219,15 @@ async def main():
     # bot start time so /api/status and /metrics report real numbers.
     from .helper.ext_utils.runtime_status import publish_bot_status
     create_tracked_task(publish_bot_status())
+    from .core.startup import configure_go_stream
+    from .helper.ext_utils.go_bridge import watch_go_engine
+
+    create_tracked_task(watch_go_engine(configure_go_stream))
+    if Config.KUMA_URL:
+        from .helper.ext_utils.kuma_heartbeat import kuma_heartbeat
+
+        global _kuma_task
+        _kuma_task = create_tracked_task(kuma_heartbeat())
 
     from .core.auto_restart import schedule_auto_restart
 
@@ -270,6 +283,14 @@ from .modules.plugin_manager import register_plugin_commands
 plugin_manager = get_plugin_manager()
 plugin_manager.bot = TgClient.bot
 register_plugin_commands()
+try:
+    bot_loop.run_until_complete(plugin_manager.boot())
+except Exception as e:
+    LOGGER.error(f"Plugin boot error: {e}")
+
+from .helper.ext_utils.mem_guard import monitor as memory_monitor
+
+memory_monitor.start()
 
 from pyrogram.filters import regex
 from pyrogram.handlers import CallbackQueryHandler
@@ -351,6 +372,9 @@ def _install_signal_handlers():
 
 
 async def _graceful_shutdown():
+    if _kuma_task is not None:
+        _kuma_task.cancel()
+    memory_monitor.stop()
     LOGGER.info("Shutdown: stopping daily auto-restart scheduler...")
     try:
         from .core.auto_restart import shutdown_auto_restart_scheduler

@@ -1,9 +1,11 @@
 from ast import literal_eval
 from asyncio import sleep
 from base64 import b64encode
+from os import path as ospath
 from re import match as re_match
 
-from aiofiles.os import path as aiopath
+from aiofiles import open as aiopen
+from aiofiles.os import path as aiopath, remove
 from yt_dlp import YoutubeDL
 
 from bot.core.config_manager import Config
@@ -19,6 +21,7 @@ from ..helper.ext_utils.bot_utils import (
 )
 from ..helper.ext_utils.exceptions import DirectDownloadLinkException
 from ..helper.ext_utils.links_utils import (
+    get_magnet_from_torrent,
     is_gdrive_id,
     is_gdrive_link,
     is_magnet,
@@ -35,6 +38,11 @@ from ..helper.ext_utils.multi_leech_utils import (
 )
 from ..helper.ext_utils.task_manager import pre_task_check
 from ..helper.listeners.task_listener import TaskListener
+from ..helper.mirror_leech_utils.download_utils.alldebrid_resolver import (
+    alldebrid_resolve,
+    alldebrid_resolve_magnet,
+    alldebrid_resolve_torrent,
+)
 from ..helper.mirror_leech_utils.download_utils.aria2_download import (
     add_aria2_download,
 )
@@ -53,6 +61,9 @@ from ..helper.mirror_leech_utils.download_utils.qbit_download import add_qb_torr
 from ..helper.mirror_leech_utils.download_utils.rclone_download import (
     add_rclone_download,
     add_rclone_web_selection,
+)
+from ..helper.mirror_leech_utils.download_utils.seedr_download import (
+    add_seedr_download,
 )
 from ..helper.mirror_leech_utils.download_utils.telegram_download import (
     TelegramDownloadHelper,
@@ -75,7 +86,7 @@ _scheduled_task_starts = set()
 
 def _schedule_task_start(task):
     """Run one command update once while its startup path is active."""
-    key = (task.message.chat.id, task.message.id)
+    key = (task.message.chat.id, getattr(task.message, "task_id", task.message.id))
     if key in _scheduled_task_starts:
         LOGGER.warning(
             "Ignoring duplicate task update for chat=%s message=%s",
@@ -131,6 +142,7 @@ class Mirror(TaskListener):
         multi_sources=None,
         multi_leech_summary=None,
         leech_dump_context=None,
+        is_seedr=False,
         **kwargs,
     ):
         if same_dir is None:
@@ -154,6 +166,14 @@ class Mirror(TaskListener):
         self.is_jd = is_jd
         self.is_nzb = is_nzb
         self.is_uphoster = is_uphoster
+        self.is_seedr = is_seedr
+
+    async def _abort_start(self, error):
+        await self.remove_processing()
+        await self.on_multi_leech_task_error(error)
+        await send_message(self.message, error)
+        await self.remove_from_same_dir()
+        await delete_links(self.message)
 
     async def _add_ytdlp_fallback(
         self,
@@ -358,6 +378,8 @@ class Mirror(TaskListener):
 
         args = {
             "-doc": False,
+            "-ssar": False,
+            "-id": "",
             "-med": False,
             "-d": False,
             "-j": False,
@@ -369,6 +391,8 @@ class Mirror(TaskListener):
             "-ss": False,
             "-f": False,
             "-fd": False,
+            "-ssd": False,
+            "-dup": False,
             "-fu": False,
             "-hl": False,
             "-bt": False,
@@ -376,6 +400,8 @@ class Mirror(TaskListener):
             "-yt": False,
             "-yf": False,
             "-ytdlp-fallback": False,
+            "-ad": False,
+            "-seedr": False,
             "-i": 0,
             "-sp": 0,
             "link": "",
@@ -484,10 +510,16 @@ class Mirror(TaskListener):
         self.screen_shots = args["-ss"]
         self.force_run = args["-f"]
         self.force_download = args["-fd"]
+        self.skip_stop_duplicate = args["-ssd"] or args["-dup"]
         self.force_upload = args["-fu"]
         self.convert_audio = args["-ca"]
         self.convert_video = args["-cv"]
         self.name_swap = args["-ns"]
+        self.custom_name = args["-n"]
+        self.skip_smart_autorename = args["-ssar"]
+        if self.skip_smart_autorename:
+            self.smart_autorename = False
+        self.media_id = str(args["-id"] or "").strip() if self.is_leech else ""
         self.hybrid_leech = args["-hl"]
         self.thumbnail_layout = args["-tl"]
         self.as_doc = args["-doc"]
@@ -505,6 +537,13 @@ class Mirror(TaskListener):
         self.force_ytdlp_fallback = args["-yf"] or args["-ytdlp-fallback"]
         self.is_encode = args["-en"]
         self.encode_metadata = args["-enmeta"]
+        self.is_alldebrid = args["-ad"]
+        self.is_seedr = args["-seedr"] or self.is_seedr
+        if self.is_seedr:
+            from .seedr import seedr_guard
+
+            if not await seedr_guard(self.message, self.user_id):
+                return
         # Phase 3.2 — parallel multi-source download. Parse the --multi
         # flag value (space-separated URLs) into a list. The first URL
         # is the primary (listener.link); the rest are additional mirrors
@@ -631,13 +670,13 @@ class Mirror(TaskListener):
                         for fd_name in self.same_dir:
                             self.same_dir[fd_name]["total"] -= 1
         else:
-            await self.init_bulk(input_list, bulk_start, bulk_end, Mirror)
+            await self.init_bulk(input_list, bulk_start, bulk_end, type(self))
             return
 
         if len(self.bulk) != 0:
             del self.bulk[0]
 
-        await self.run_multi(input_list, Mirror)
+        await self.run_multi(input_list, type(self))
 
         await self.get_tag(text)
 
@@ -675,7 +714,7 @@ class Mirror(TaskListener):
                 nextmsg.from_user = self.user
             else:
                 nextmsg.sender_chat = self.user
-            await Mirror(
+            await type(self)(
                 client=self.client,
                 message=nextmsg,
                 is_qbit=self.is_qbit,
@@ -683,6 +722,7 @@ class Mirror(TaskListener):
                 is_jd=self.is_jd,
                 is_nzb=self.is_nzb,
                 is_uphoster=self.is_uphoster,
+                is_seedr=self.is_seedr,
                 same_dir=self.same_dir,
                 bulk=self.bulk,
                 multi_tag=self.multi_tag,
@@ -763,6 +803,40 @@ class Mirror(TaskListener):
             await delete_links(self.message)
             return
 
+        if getattr(self, "is_staged_qbit", False):
+            unsupported = []
+            for enabled, label in (
+                (self.seed, "seeding (-d)"),
+                (self.join, "joining (-j)"),
+                (self.extract, "extracting (-e)"),
+                (self.compress, "compression (-z)"),
+                (self.ffmpeg_cmds, "FFmpeg (-ff)"),
+                (self.screen_shots, "screenshots (-ss)"),
+                (self.sample_video, "sample video (-sv)"),
+                (self.convert_audio, "audio conversion (-ca)"),
+                (self.convert_video, "video conversion (-cv)"),
+                (self.name_swap, "name substitution (-ns)"),
+                (args["-meta"], "metadata processing (-meta)"),
+                (self.folder_name, "same-directory grouping (-m)"),
+                (self.is_encode, "encoding (-en)"),
+                (self.is_merge, "merging (--merge)"),
+                (self.is_c2c, "cloud-to-cloud (--c2c)"),
+                (self.is_alldebrid, "AllDebrid (-ad)"),
+                (self.is_seedr, "Seedr (-seedr)"),
+            ):
+                if enabled:
+                    unsupported.append(label)
+            if self.up_dest in ("mega", "mega:"):
+                unsupported.append("Mega upload destination")
+            if unsupported:
+                await send_message(
+                    self.message,
+                    "Staged torrents cannot safely use: " + ", ".join(unsupported),
+                )
+                await self.remove_from_same_dir()
+                await delete_links(self.message)
+                return
+
         self._set_mode_engine()
         if not await self.resolve_merge_encode_profile():
             # Leave the shared folder so sibling merge tasks do not wait forever.
@@ -772,6 +846,83 @@ class Mirror(TaskListener):
         await self.prepare_merge_plan()
         await self.send_processing()
 
+        if self.is_alldebrid and (
+            is_magnet(self.link) or self.link.endswith(".torrent")
+        ):
+            try:
+                if is_magnet(self.link):
+                    LOGGER.info("AllDebrid magnet route")
+                    resolved = await alldebrid_resolve_magnet(
+                        self.link,
+                        is_cancelled=lambda: self.is_cancelled,
+                    )
+                else:
+                    LOGGER.info(f"AllDebrid torrent file route: {self.link}")
+                    async with aiopen(self.link, "rb") as fh:
+                        torrent_bytes = await fh.read()
+                    resolved = await alldebrid_resolve_torrent(
+                        torrent_bytes,
+                        ospath.basename(self.link),
+                        is_cancelled=lambda: self.is_cancelled,
+                    )
+            except DirectDownloadLinkException as e:
+                e = str(e)
+                LOGGER.info(e)
+                if e.startswith("ERROR:"):
+                    await self._abort_start(e)
+                    return
+                resolved = None
+            except Exception as e:
+                await self._abort_start(e)
+                return
+            if isinstance(resolved, dict):
+                self._alldebrid_magnet_id = resolved.get("magnet_id", 0)
+                self.link = resolved
+                self.is_jd = False
+                self.is_qbit = False
+
+        if (
+            self.is_alldebrid
+            and isinstance(self.link, str)
+            and is_url(self.link)
+            and not self.is_jd
+            and not self.is_nzb
+            and not self.is_seedr
+            and not self.is_qbit
+            and not self.link.endswith(".torrent")
+            and file_ is None
+            and not is_gdrive_link(self.link)
+            and not is_mega_link(self.link)
+        ):
+            try:
+                self.link = await alldebrid_resolve(self.link)
+                if isinstance(self.link, str):
+                    LOGGER.info(f"AllDebrid link: {self.link}")
+            except DirectDownloadLinkException as e:
+                e = str(e)
+                LOGGER.info(e)
+                if e.startswith("ERROR:"):
+                    await self._abort_start(e)
+                    return
+            except Exception as e:
+                await self._abort_start(e)
+                return
+
+        if (
+            self.is_seedr
+            and file_ is not None
+            and (getattr(file_, "file_name", "") or "").endswith(".torrent")
+        ):
+            tor_path = await self.client.download_media(file_)
+            try:
+                self.link = get_magnet_from_torrent(tor_path)
+                file_ = None
+            except Exception as e:
+                LOGGER.error(f"Failed to parse telegram torrent file for Seedr: {e}")
+            finally:
+                if ospath.exists(tor_path):
+                    await remove(tor_path)
+
         # Phase 3.3 — Smart engine selection is already handled by the
         # existing URL pattern checks below (is_magnet, is_rclone_path,
         # is_gdrive_link, is_mega_link, etc.). The engine_selector.py
@@ -780,9 +931,11 @@ class Mirror(TaskListener):
         # commands — /mirror and /leech auto-detect the engine when no
         # explicit flag (/qbmirror, /jdmirror, etc.) is given.
         if (
-            not self.is_jd
+            isinstance(self.link, str)
+            and not self.is_jd
             and not self.is_nzb
             and not self.is_qbit
+            and not self.is_seedr
             and not is_magnet(self.link)
             and not is_rclone_path(self.link)
             and not is_gdrive_link(self.link)
@@ -896,9 +1049,18 @@ class Mirror(TaskListener):
         elif self.is_jd:
             await add_jd_download(self, path)
         elif self.is_qbit:
-            await add_qb_torrent(self, path, ratio, seed_time)
+            if getattr(self, "is_staged_qbit", False):
+                from ..helper.mirror_leech_utils.download_utils.staged_qbit_download import (
+                    add_staged_qb_torrent,
+                )
+
+                await add_staged_qb_torrent(self, path)
+            else:
+                await add_qb_torrent(self, path, ratio, seed_time)
         elif self.is_nzb:
             await add_nzb(self, path)
+        elif self.is_seedr:
+            await add_seedr_download(self, path)
         elif is_rclone_path(self.link):
             if self._rcl_web:
                 await add_rclone_web_selection(self, f"{path}/")

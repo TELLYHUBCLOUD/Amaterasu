@@ -189,6 +189,45 @@ async def add_handlers():
     TgClient.bot.add_handler(
         CallbackQueryHandler(select_type, filters=regex("^list_types"))
     )
+    from ..modules.gd_search import select_dest
+    from ..modules.rc_search import (
+        latest_uploads,
+        rcl_delete_callback,
+        rcl_pagination_callback,
+        rcldelete_command,
+        rclstorage_command,
+        rcrefreshindex_command,
+        recent_searches,
+    )
+
+    TgClient.bot.add_handler(
+        CallbackQueryHandler(select_dest, filters=regex("^list_dest"))
+    )
+    TgClient.bot.add_handler(
+        MessageHandler(
+            rcrefreshindex_command,
+            filters=command(BotCommands.RcRefreshIndexCommand, case_sensitive=True)
+            & CustomFilters.sudo,
+        )
+    )
+    for handler, cmd in (
+        (recent_searches, BotCommands.RecentCommand),
+        (latest_uploads, BotCommands.LatestCommand),
+        (rclstorage_command, BotCommands.RclStorageCommand),
+        (rcldelete_command, BotCommands.RclDeleteCommand),
+    ):
+        TgClient.bot.add_handler(
+            MessageHandler(
+                handler,
+                filters=command(cmd, case_sensitive=True) & CustomFilters.authorized,
+            )
+        )
+    TgClient.bot.add_handler(
+        CallbackQueryHandler(rcl_pagination_callback, filters=regex("^rcpage "))
+    )
+    TgClient.bot.add_handler(
+        CallbackQueryHandler(rcl_delete_callback, filters=regex("^rcdel "))
+    )
     TgClient.bot.add_handler(CallbackQueryHandler(arg_usage, filters=regex("^help")))
     TgClient.bot.add_handler(
         CallbackQueryHandler(select_leech_dumps, filters=regex(r"^dsel "))
@@ -234,6 +273,40 @@ async def add_handlers():
             filters=command(BotCommands.QbLeechCommand, case_sensitive=True)
             & CustomFilters.authorized,
         )
+    )
+    TgClient.bot.add_handler(
+        MessageHandler(
+            qb_stream_mirror,
+            filters=command(BotCommands.QbStreamMirrorCommand, case_sensitive=True)
+            & CustomFilters.authorized,
+        )
+    )
+    TgClient.bot.add_handler(
+        MessageHandler(
+            qb_stream_leech,
+            filters=command(BotCommands.QbStreamLeechCommand, case_sensitive=True)
+            & CustomFilters.authorized,
+        )
+    )
+    TgClient.bot.add_handler(
+        MessageHandler(
+            seedr_link,
+            filters=command(BotCommands.SeedrLinkCommand, case_sensitive=True)
+            & CustomFilters.authorized,
+        )
+    )
+    TgClient.bot.add_handler(
+        MessageHandler(
+            seedr_clean,
+            filters=command(BotCommands.SeedrCleanCommand, case_sensitive=True)
+            & CustomFilters.authorized,
+        )
+    )
+    TgClient.bot.add_handler(
+        CallbackQueryHandler(seedr_link_cb, filters=regex("^seedrlink"))
+    )
+    TgClient.bot.add_handler(
+        CallbackQueryHandler(seedr_clean_cb, filters=regex("^seedrclean"))
     )
     TgClient.bot.add_handler(
         MessageHandler(
@@ -456,6 +529,13 @@ async def add_handlers():
         )
     )
     TgClient.bot.add_handler(
+        MessageHandler(
+            lock_my_session,
+            filters=command(BotCommands.LockSessionCommand, case_sensitive=True)
+            & CustomFilters.authorized,
+        )
+    )
+    TgClient.bot.add_handler(
         CallbackQueryHandler(edit_user_settings, filters=regex("^userset"))
     )
     TgClient.bot.add_handler(
@@ -509,6 +589,18 @@ async def add_handlers():
     )
     TgClient.bot.add_handler(
         MessageHandler(
+            memory_stats,
+            filters=command(BotCommands.MemoryCommand, case_sensitive=True)
+            & CustomFilters.sudo,
+        )
+    )
+    TgClient.bot.add_handler(
+        CallbackQueryHandler(
+            memory_callback, filters=regex("^mem ") & CustomFilters.sudo
+        )
+    )
+    TgClient.bot.add_handler(
+        MessageHandler(
             link_command_handler,
             filters=command(BotCommands.FileToLinkCommand, case_sensitive=True)
             & CustomFilters.authorized,
@@ -549,6 +641,11 @@ async def add_handlers():
             filters=channel & incoming & ~bot,
         ),
         group=1,
+    )
+    # Auto-leech watches plain messages; its own group keeps it off command handlers.
+    TgClient.bot.add_handler(
+        MessageHandler(auto_leech_listener, filters=incoming & ~bot),
+        group=10,
     )
     # Phase 5.8 — /setup interactive wizard (owner only)
     TgClient.bot.add_handler(

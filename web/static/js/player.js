@@ -2,6 +2,199 @@
 // The page renders the markup (same element IDs), sets
 // window.AMATERASU_PLAYER, installs window.lucide and then loads this file,
 // usually after DOMContentLoaded — so start immediately when the DOM is ready.
+// Merged playback (/stream -m): split parts play as one video. Two <video>
+// elements alternate; the idle one preloads the next part so the hand-off at
+// a part boundary is gapless. Exposes the HTMLMediaElement surface player.js uses.
+function defineMergedVideo() {
+  if (customElements.get("amaterasu-merged-video")) return;
+  const RELAY = ["play", "pause", "playing", "waiting", "canplay", "seeking", "ratechange"];
+  const PRELOAD_AT = 25;
+
+  class AmaterasuMergedVideo extends HTMLElement {
+    constructor() {
+      super();
+      this.parts = [];
+      this.total = 0;
+      this.index = 0;
+      this.loop = false;
+      this.finished = false;
+      this.videos = [0, 1].map(() => {
+        const media = document.createElement("video");
+        media.playsInline = true;
+        media.preload = "metadata";
+        media.style.cssText = "position:absolute;inset:0;";
+        return media;
+      });
+      this.live = this.videos[0];
+      this.videos.forEach((media) => this.bind(media));
+    }
+
+    connectedCallback() {
+      // Attributes and children are only allowed once the element is attached.
+      this.style.cssText = "position:relative;display:block;width:100%;height:100%;";
+      if (!this.videos[0].isConnected) this.append(...this.videos);
+    }
+
+    setParts(parts, total, poster) {
+      this.parts = parts.filter((part) => part && part.src);
+      this.total = Number(total) || this.parts.reduce((sum, part) => sum + (part.span || 0), 0);
+      if (poster) this.videos[0].poster = poster;
+      this.videos[1].style.visibility = "hidden";
+      this.cue(0, 0, this.videos[0]);
+    }
+
+    get idle() { return this.live === this.videos[0] ? this.videos[1] : this.videos[0]; }
+
+    emit(type) { this.dispatchEvent(new Event(type)); }
+
+    bind(media) {
+      RELAY.forEach((type) => media.addEventListener(type, () => { if (media === this.live) this.emit(type); }));
+      media.addEventListener("volumechange", () => { if (media === this.live) this.emit("volumechange"); });
+      media.addEventListener("progress", () => { if (media === this.live) this.emit("progress"); });
+      media.addEventListener("seeked", () => { if (media === this.live) this.emit("seeked"); });
+      media.addEventListener("loadedmetadata", () => {
+        if (media === this.live) { this.emit("loadedmetadata"); this.emit("durationchange"); }
+      });
+      media.addEventListener("timeupdate", () => {
+        if (media !== this.live) return;
+        this.emit("timeupdate");
+        this.preloadNext();
+      });
+      media.addEventListener("ended", () => { if (media === this.live) this.advance(); });
+      media.addEventListener("error", () => {
+        if (media !== this.live) { media.dataset.part = ""; return; }
+        // A dead part is skipped so one bad copy does not stop the whole video.
+        if (this.index + 1 < this.parts.length) this.advance();
+        else this.emit("error");
+      });
+    }
+
+    cue(index, offset, media) {
+      const part = this.parts[index];
+      if (!part) return;
+      const at = (part.trim || 0) + Math.max(0, offset);
+      if (media.dataset.part !== String(index)) {
+        media.dataset.part = String(index);
+        media.src = part.src;
+      }
+      if (media.readyState >= 1) media.currentTime = at;
+      else media.addEventListener("loadedmetadata", () => { media.currentTime = at; }, { once: true });
+    }
+
+    preloadNext() {
+      const next = this.index + 1;
+      if (next >= this.parts.length) return;
+      const left = (this.live.duration || 0) - (this.live.currentTime || 0);
+      if (Number.isFinite(left) && left < PRELOAD_AT && this.idle.dataset.part !== String(next)) {
+        this.idle.preload = "auto";
+        this.cue(next, 0, this.idle);
+      }
+    }
+
+    switchTo(index, offset, resume) {
+      const target = this.idle;
+      this.cue(index, offset, target);
+      const previous = this.live;
+      previous.pause();
+      target.volume = previous.volume;
+      target.muted = previous.muted;
+      target.playbackRate = previous.playbackRate;
+      target.style.visibility = "";
+      previous.style.visibility = "hidden";
+      this.live = target;
+      this.index = index;
+      this.finished = false;
+      if (resume) target.play().catch(() => undefined);
+      this.emit("timeupdate");
+      this.emit("seeked");
+    }
+
+    advance() {
+      if (this.index + 1 < this.parts.length) {
+        this.switchTo(this.index + 1, 0, true);
+      } else if (this.loop) {
+        this.switchTo(0, 0, true);
+      } else {
+        this.finished = true;
+        this.emit("ended");
+      }
+    }
+
+    locate(time) {
+      let index = this.parts.length - 1;
+      for (let at = 0; at < this.parts.length; at += 1) {
+        const part = this.parts[at];
+        if (time < (part.start || 0) + (part.span || 0)) { index = at; break; }
+      }
+      return [index, time - (this.parts[index]?.start || 0)];
+    }
+
+    get currentTime() {
+      const part = this.parts[this.index];
+      if (!part) return 0;
+      return (part.start || 0) + Math.max(0, (this.live.currentTime || 0) - (part.trim || 0));
+    }
+
+    set currentTime(value) {
+      const [index, offset] = this.locate(Math.max(0, Math.min(Number(value) || 0, this.total)));
+      if (index === this.index) {
+        this.finished = false;
+        this.live.currentTime = (this.parts[index].trim || 0) + Math.max(0, offset);
+      } else {
+        this.switchTo(index, offset, !this.live.paused);
+      }
+    }
+
+    get duration() { return this.total || NaN; }
+    get paused() { return this.live.paused; }
+    get ended() { return this.finished; }
+    get seeking() { return this.live.seeking; }
+    get readyState() { return this.live.readyState; }
+    get error() { return this.live.error; }
+    get videoWidth() { return this.live.videoWidth; }
+    get videoHeight() { return this.live.videoHeight; }
+    get src() { return this.live.currentSrc || this.live.src; }
+    get poster() { return this.videos[0].poster; }
+    get volume() { return this.live.volume; }
+    set volume(value) { this.videos.forEach((media) => { media.volume = value; }); }
+    get muted() { return this.live.muted; }
+    set muted(value) { this.videos.forEach((media) => { media.muted = value; }); }
+    get playbackRate() { return this.live.playbackRate; }
+    set playbackRate(value) { this.videos.forEach((media) => { media.playbackRate = value; }); }
+
+    get buffered() {
+      const part = this.parts[this.index] || {};
+      const shift = (part.start || 0) - (part.trim || 0);
+      const ranges = this.live.buffered;
+      return {
+        length: ranges.length,
+        start: (index) => ranges.start(index) + shift,
+        end: (index) => ranges.end(index) + shift,
+      };
+    }
+
+    play() {
+      if (this.finished) this.currentTime = 0;
+      return this.live.play();
+    }
+
+    pause() { this.live.pause(); }
+    canPlayType(type) { return this.live.canPlayType(type); }
+    getVideoPlaybackQuality() { return this.live.getVideoPlaybackQuality?.(); }
+    requestPictureInPicture() { return this.live.requestPictureInPicture(); }
+
+    load() {
+      const at = this.currentTime;
+      this.live.dataset.part = "";
+      const [index, offset] = this.locate(at);
+      this.index = index;
+      this.cue(index, offset, this.live);
+    }
+  }
+
+  customElements.define("amaterasu-merged-video", AmaterasuMergedVideo);
+}
+
 function initAmaterasuPlayer() {
   try {
     const config = window.AMATERASU_PLAYER || {};
@@ -175,6 +368,15 @@ function initAmaterasuPlayer() {
     const shell = document.getElementById("am-player");
     let video = document.getElementById("player");
     if (!shell || !video) return;
+    const MERGE = config.merge && Array.isArray(config.merge.parts) ? config.merge : null;
+    if (MERGE && MERGE.parts.length > 1 && window.customElements) {
+      defineMergedVideo();
+      const merged = document.createElement("amaterasu-merged-video");
+      merged.id = "player";
+      video.replaceWith(merged);
+      merged.setParts(MERGE.parts, MERGE.duration, video.poster);
+      video = merged;
+    }
 
     const isTouch = window.matchMedia("(pointer: coarse)").matches;
     const playBtn = document.getElementById("play-btn");

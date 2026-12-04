@@ -117,6 +117,7 @@ async def test_aria2_options_use_host_agent_and_preserve_explicit_headers(
             "parse_download_headers": helpers["parse_download_headers"],
             "Config": SimpleNamespace(DISABLE_TORRENTS=False, TORRENT_TIMEOUT=0),
             "check_running_tasks": AsyncMock(return_value=(False, None)),
+            "check_blacklisted_keywords": AsyncMock(return_value=(False, None)),
             "aiopath": SimpleNamespace(exists=AsyncMock(return_value=False)),
             "TorrentManager": SimpleNamespace(aria2=SimpleNamespace(addUri=add_uri)),
             "LOGGER": logging.getLogger(__name__),
@@ -399,6 +400,7 @@ async def test_later_failed_attempt_does_not_erase_partial_progress(helpers):
             **{key: helpers[key] for key in ("get_download_user_agent", "parse_download_headers")},
             "Config": SimpleNamespace(DISABLE_TORRENTS=False, TORRENT_TIMEOUT=0),
             "check_running_tasks": AsyncMock(return_value=(False, None)),
+            "check_blacklisted_keywords": AsyncMock(return_value=(False, None)),
             "aiopath": SimpleNamespace(exists=AsyncMock(return_value=False)),
             "TorrentManager": SimpleNamespace(
                 aria2=SimpleNamespace(addUri=AsyncMock(side_effect=RuntimeError("failed")))
@@ -606,6 +608,7 @@ async def test_single_download_cancel_does_not_leave_an_unregistered_job(helpers
             **{key: helpers[key] for key in ("get_download_user_agent", "parse_download_headers")},
             "Config": SimpleNamespace(DISABLE_TORRENTS=False, TORRENT_TIMEOUT=0),
             "check_running_tasks": AsyncMock(return_value=(False, None)),
+            "check_blacklisted_keywords": AsyncMock(return_value=(False, None)),
             "aiopath": SimpleNamespace(exists=AsyncMock(return_value=False)),
             "TorrentManager": manager,
             "LOGGER": logging.getLogger(__name__),

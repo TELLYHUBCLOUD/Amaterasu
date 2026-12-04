@@ -335,6 +335,7 @@ async def test_real_zip_routes_head_ranges_restart_expiry_and_access(tmp_path, m
         get_message_with_stream_client=AsyncMock(return_value=(1, object(), object())),
         get_media=lambda m: SimpleNamespace(file_unique_id="uid", file_size=4),
         _release_stream_load=lambda i: None,
+        _link_record=AsyncMock(return_value=None),
     )
     monkeypatch.setitem(sys.modules, "web.wserver", server)
     monkeypatch.setattr(web, "wserver", server, raising=False)

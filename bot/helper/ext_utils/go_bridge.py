@@ -2,15 +2,29 @@ from asyncio import CancelledError, create_task, gather, sleep, wait_for
 from base64 import b64decode, b64encode
 from contextlib import AsyncExitStack, contextmanager, suppress
 from json import loads
+from logging import getLogger
 from os import getenv
 from pathlib import Path
+from socket import create_connection
 from struct import error as StructError
+from tempfile import TemporaryDirectory
 from time import monotonic
 from uuid import uuid4
 
 from httpx import AsyncClient, AsyncHTTPTransport, ConnectError, ConnectTimeout, HTTPError, Timeout
 from pyrogram.raw.types import InputFile, InputFileBig
 from pyrogram.file_id import FileId, FileType
+
+LOGGER = getLogger(__name__)
+# Smaller files (thumbnails, stickers) finish faster in WZGram than a sidecar round trip.
+GO_TRANSFER_MIN_SIZE = 16 * 1024**2
+
+
+def go_enabled():
+    # start.sh exports the socket only when it actually launched amaterasu-go.
+    return bool(getenv("AMATERASU_GO_SOCKET")) and getenv(
+        "USE_GO_ENGINE", "true"
+    ).strip().lower() in {"1", "true", "yes", "on"}
 
 
 class HostUploadUncertain(RuntimeError):
@@ -147,7 +161,9 @@ async def register_go_tokens(config, *, stream=None, health=False):
         return False
 
 
-async def publish_go_metadata(client, chat_id, message_id, media, filename, mime_type=None):
+async def publish_go_metadata(
+    client, chat_id, message_id, media, filename, mime_type=None, expires_at=None
+):
     if not getenv("AMATERASU_GO_SOCKET") or client is None or media is None:
         return
     from pymongo.errors import PyMongoError
@@ -169,12 +185,30 @@ async def publish_go_metadata(client, chat_id, message_id, media, filename, mime
                 "bot_id": bot_id, "media": payload, "filename": str(filename),
                 "mime_type": mime_type or getattr(media, "mime_type", None) or "application/octet-stream",
                 "unique_id": getattr(media, "file_unique_id", "") or "",
+                # Go refuses the range with 410 once this passes (0 = never).
+                "expires_at": int(expires_at or 0),
             }},
             upsert=True,
         ), timeout=2)
     except (RuntimeError, PyMongoError, OSError, ValueError, StructError):
         # Python FileToLink can still serve an authorized link when Mongo is unavailable.
         return
+
+
+async def forget_go_metadata(chat_id, message_id):
+    """Drop a deleted link from Go's metadata store and its lookup cache."""
+    from pymongo.errors import PyMongoError
+
+    from bot.helper.ext_utils.db_handler import database
+
+    key = f"{int(chat_id)}:{int(message_id)}"
+    with suppress(RuntimeError, PyMongoError, OSError):
+        await database.filetolink_collection("streams").delete_one({"_id": key})
+    if not getenv("AMATERASU_GO_SOCKET"):
+        return
+    with suppress(HTTPError, OSError, ValueError):
+        async with go_client() as sidecar:
+            await sidecar.post("/v1/stream/forget", json={"key": key}, timeout=2)
 
 
 async def stream_range(client, file_id, size, start, end):
@@ -267,22 +301,87 @@ async def run_task(task, payload, progress, *, nonrepeatable=False):
                             elif status == "cooldown":
                                 raise GoFloodWait(event["retry_after"], event["source"])
                             elif status == "rejected":
+                                LOGGER.warning("Go %s task rejected; using the Python path", task)
                                 return None
                             elif status == "failed":
+                                LOGGER.warning("Go %s task failed; using the Python path", task)
                                 break
             finally:
                 if accepted:
                     with suppress(HTTPError):
                         await sidecar.delete(task_path, timeout=3)
     except (ConnectError, ConnectTimeout):
+        LOGGER.warning("Go engine unreachable for %s task; using the Python path", task)
         if not accepted or not nonrepeatable:
             return None
-    except (HTTPError, OSError, ValueError, KeyError):
+    except (HTTPError, OSError, ValueError, KeyError) as error:
+        LOGGER.warning("Go %s task broke (%s); using the Python path", task, type(error).__name__)
         if nonrepeatable:
             raise HostUploadUncertain("Go hoster upload outcome is unknown") from None
     if nonrepeatable:
         raise HostUploadUncertain("Go hoster upload did not complete")
     return None
+
+
+async def download_file(client, file_id, size, final, progress):
+    """Download one Telegram file through Go into `final`; None means use WZGram."""
+    if not go_enabled() or size < GO_TRANSFER_MIN_SIZE:
+        return None
+    if getattr(client, "_amaterasu_go_flood_until", 0) > monotonic():
+        return None
+    source = media_request(client, file_id, size, 0, size - 1)
+    if source is None:
+        return None
+    final = Path(final).absolute()
+    with TemporaryDirectory(prefix=".go-download-", dir=final.parent) as temp:
+        staged = Path(temp) / "payload"
+        try:
+            result = await run_task("hyperdl", {"path": str(staged), "sources": [source]}, progress)
+        except GoFloodWait as wait:
+            record_go_flood(client, wait.seconds)
+            return None
+        if result != size or not staged.is_file() or staged.stat().st_size != size:
+            return None
+        staged.replace(final)
+    return str(final)
+
+
+async def watch_go_engine(reconfigure, interval=5):
+    """Re-register tokens whenever the sidecar comes back; start.sh restarts it after a crash."""
+    if not go_enabled():
+        return
+    last_uptime, down = None, False
+    while True:
+        await sleep(interval)
+        try:
+            async with go_client(2) as sidecar:
+                response = await sidecar.get("/v1/health")
+                response.raise_for_status()
+                uptime = float(response.json()["uptime_seconds"])
+        except (HTTPError, OSError, ValueError, KeyError, TypeError):
+            if not down:
+                LOGGER.warning("Go engine is not answering; transfers use the Python path")
+            down = True
+            continue
+        if down or last_uptime is None or uptime < last_uptime:
+            if down or (last_uptime is not None and uptime < last_uptime):
+                LOGGER.warning("Go engine restarted; registering bot tokens again")
+            await reconfigure()
+        last_uptime, down = uptime, False
+
+
+def go_stream_url():
+    """Public entry through Go (streams in Go, everything else proxied to Python), if it is up."""
+    if not go_enabled():
+        return None
+    port = int(getenv("AMATERASU_GO_STREAM_PORT", "8081") or 0)
+    if not 0 < port <= 65535:
+        return None
+    try:
+        create_connection(("127.0.0.1", port), timeout=0.5).close()
+    except OSError:
+        return None
+    return f"http://127.0.0.1:{port}"
 
 
 async def upload_parts(client, filename, progress):

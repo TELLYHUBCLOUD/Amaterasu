@@ -1,3 +1,4 @@
+import asyncio
 import importlib.util
 from pathlib import Path
 from types import SimpleNamespace
@@ -73,3 +74,61 @@ async def test_go_bridge_preserves_small_upload_checksum(monkeypatch, tmp_path):
     receipt = await bridge.upload_parts(client, str(source), None)
     assert isinstance(receipt, bridge.InputFile)
     assert receipt.md5_checksum == "fixture-checksum"
+
+
+async def test_go_download_publishes_only_a_complete_file(monkeypatch, tmp_path):
+    bridge = load_bridge()
+    monkeypatch.setenv("AMATERASU_GO_SOCKET", "/tmp/go.sock")
+    monkeypatch.setattr(bridge, "GO_TRANSFER_MIN_SIZE", 1)
+    monkeypatch.setattr(bridge, "media_request", lambda *args: {"id": 1})
+    written = {"size": 5}
+
+    async def run_task(task, payload, progress):
+        assert task == "hyperdl" and payload["sources"] == [{"id": 1}]
+        Path(payload["path"]).write_bytes(b"x" * written["size"])
+        return written["size"]
+
+    monkeypatch.setattr(bridge, "run_task", run_task)
+    client = SimpleNamespace()
+    final = tmp_path / "movie.mkv"
+    assert await bridge.download_file(client, "fid", 5, str(final), None) == str(final.absolute())
+    assert final.read_bytes() == b"xxxxx"
+
+    short = tmp_path / "short.mkv"
+    written["size"] = 3
+    assert await bridge.download_file(client, "fid", 5, str(short), None) is None
+    assert not short.exists() and sorted(p.name for p in tmp_path.iterdir()) == ["movie.mkv"]
+
+    monkeypatch.delenv("AMATERASU_GO_SOCKET")
+    assert await bridge.download_file(client, "fid", 5, str(short), None) is None
+
+
+async def test_go_watchdog_registers_again_after_restart_or_outage(monkeypatch):
+    bridge = load_bridge()
+    monkeypatch.setenv("AMATERASU_GO_SOCKET", "/tmp/go.sock")
+    # startup, steady, restarted (uptime fell), steady, outage, back
+    answers = iter([10, 15, 1, 6, None, 3, 8])
+    registered = []
+
+    class Done(Exception):
+        pass
+
+    def request(_req):
+        uptime = next(answers, Done)
+        if uptime is Done:
+            raise Done
+        if uptime is None:
+            raise httpx.ConnectError("down")
+        return httpx.Response(200, json={"uptime_seconds": uptime})
+
+    monkeypatch.setattr(bridge, "go_client", lambda _timeout: httpx.AsyncClient(
+        base_url="http://sidecar", transport=httpx.MockTransport(request)))
+
+    async def reconfigure():
+        registered.append(len(registered))
+
+    watcher = asyncio.create_task(bridge.watch_go_engine(reconfigure, interval=0))
+    with pytest.raises(Done):
+        await asyncio.wait_for(watcher, 1)
+    # first sight, after the restart, after the outage
+    assert len(registered) == 3

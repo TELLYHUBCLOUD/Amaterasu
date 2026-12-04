@@ -128,6 +128,7 @@ def make_task(clients, bot, dump=CHANNEL_ID, bot_trans=False, split_size=0):
             "ChatType": CHAT_TYPES,
             "LOGGER": logging.getLogger(__name__),
             "excluded_extensions": [],
+            "blacklisted_keywords": [],
         },
     )
     return task, before_start

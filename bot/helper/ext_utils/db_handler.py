@@ -434,6 +434,56 @@ class DbManager:
             {"_id": link}, {"$set": data}
         )
 
+    def _staged_tasks(self):
+        return self.db.staged_tasks[_bot_id()]
+
+    async def update_staged_task_progress(
+        self,
+        key,
+        completed_indices=None,
+        staged_drive_root="",
+        staged_links=None,
+        staged_results=None,
+        completed_bytes=0,
+    ):
+        if self._return:
+            return
+        update_data = {"updated_at": datetime.now(UTC)}
+        if completed_indices is not None:
+            update_data["staged_completed_indices"] = list(completed_indices)
+        if staged_drive_root:
+            update_data["staged_drive_root"] = staged_drive_root
+        if staged_links is not None:
+            update_data["staged_links"] = staged_links
+        if staged_results is not None:
+            update_data["staged_results"] = [list(r) for r in staged_results]
+        if completed_bytes:
+            update_data["staged_completed_bytes"] = completed_bytes
+        await self._staged_tasks().update_one(
+            {"_id": key}, {"$set": update_data}, upsert=True
+        )
+
+    async def get_staged_task_progress(self, key):
+        if self._return:
+            return None
+        row = await self._staged_tasks().find_one({"_id": key})
+        if not row:
+            return None
+        updated_at = row.get("updated_at")
+        ttl = getattr(Config, "INCOMPLETE_TASK_TTL", 86400) or 0
+        if updated_at and ttl:
+            if updated_at.tzinfo is None:
+                updated_at = updated_at.replace(tzinfo=UTC)
+            if (datetime.now(UTC) - updated_at).total_seconds() > ttl:
+                await self.rm_staged_task_progress(key)
+                return None
+        return row
+
+    async def rm_staged_task_progress(self, key):
+        if self._return:
+            return
+        await self._staged_tasks().delete_one({"_id": key})
+
     async def mark_incomplete_tasks_notified(self, links):
         if self._return or not links:
             return
@@ -759,11 +809,13 @@ class DbManager:
     def filetolink_collection(self, name):
         if self._return or self.db is None:
             raise RuntimeError("DATABASE_URL must be configured and reachable for the media library.")
-        if name not in {"library", "scans", "activity", "streams"}:
+        if name not in {"library", "scans", "activity", "streams", "links"}:
             raise ValueError("Unknown FileToLink collection")
         return self.db[f"filetolink_{name}"][_part()]
 
-    async def add_filetolink_playlist(self, token, name, items):
+    async def add_filetolink_playlist(
+        self, token, name, items, *, exp=None, merged=False, durs=None, trims=None
+    ):
         """Persist a compact FileToLink playlist shared by bot and web workers."""
         if self._return or not token or not items:
             return False
@@ -783,6 +835,12 @@ class DbManager:
         }
         if not document["items"]:
             return False
+        if exp:
+            document["exp"] = int(exp)
+        if merged:
+            document["merged"] = True
+            document["durs"] = [int(one or 0) for one in (durs or [])]
+            document["trims"] = [int(one or 0) for one in (trims or [])]
         try:
             await self.db.filetolink_playlists[_part()].insert_one(document)
             return True
@@ -802,6 +860,103 @@ class DbManager:
         except PyMongoError as error:
             LOGGER.error(f"get_filetolink_playlist error: {error}")
             return None
+
+    async def revoke_filetolink_playlist(self, token):
+        """Mark a playlist and every link inside it as deleted."""
+        if self._return or not token:
+            return None
+        doc = await self.get_filetolink_playlist(token)
+        if not doc:
+            return None
+        await self.db.filetolink_playlists[_part()].update_one(
+            {"_id": str(token)}, {"$set": {"deleted": True}}
+        )
+        for item in doc.get("items") or []:
+            if item.get("token"):
+                await self.revoke_filetolink_link(item["token"])
+        return doc
+
+    # Link records keep FileToLink extras (expiry, cover art, deletion) for
+    # route tokens. Plain links have no record and never expire.
+    async def set_filetolink_link(self, token, *, exp=None, poster=None):
+        if self._return or not token:
+            return False
+        try:
+            await self.filetolink_collection("links").update_one(
+                {"_id": str(token)},
+                {
+                    "$set": {
+                        "exp": int(exp) if exp else None,
+                        "poster": poster or None,
+                        "deleted": False,
+                        "created_at": datetime.now(UTC),
+                    }
+                },
+                upsert=True,
+            )
+            return True
+        except PyMongoError as error:
+            LOGGER.error(f"set_filetolink_link error: {error}")
+            return False
+
+    async def clear_filetolink_link(self, token):
+        if self._return or not token:
+            return
+        try:
+            await self.filetolink_collection("links").delete_one({"_id": str(token)})
+        except PyMongoError as error:
+            LOGGER.error(f"clear_filetolink_link error: {error}")
+
+    async def get_filetolink_link(self, token):
+        if self._return or not token:
+            return None
+        try:
+            return await self.filetolink_collection("links").find_one(
+                {"_id": str(token)}
+            )
+        except PyMongoError as error:
+            LOGGER.error(f"get_filetolink_link error: {error}")
+            return None
+
+    async def revoke_filetolink_link(self, token):
+        """Route tokens are deterministic, so a deleted link keeps a marker."""
+        if self._return or not token:
+            return False
+        await self.filetolink_collection("links").update_one(
+            {"_id": str(token)},
+            {"$set": {"deleted": True, "deleted_at": datetime.now(UTC)}},
+            upsert=True,
+        )
+        return True
+
+    async def save_plugin(self, name, state):
+        if self._return:
+            return
+        doc = {k: v for k, v in (state or {}).items() if k != "_id"}
+        await self.db.plugins[_part()].update_one(
+            {"_id": name}, {"$set": doc}, upsert=True
+        )
+
+    async def get_plugins(self):
+        if self._return:
+            return {}
+        out = {}
+        async for doc in self.db.plugins[_part()].find({}):
+            name = doc.pop("_id")
+            out[name] = doc
+        return out
+
+    async def save_plugin_config(self, name, config):
+        if self._return:
+            return
+        await self.db.plugins[_part()].update_one(
+            {"_id": name}, {"$set": {"config": config or {}}}, upsert=True
+        )
+
+    async def rm_plugin(self, name):
+        if self._return:
+            return
+        await self.db.plugins[_part()].delete_one({"_id": name})
 
     # ────────────────────────────────────────────────────────────────────
     # Phase 1.5 — Blacklist system with MongoDB TTL index

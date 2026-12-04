@@ -25,7 +25,10 @@ def _auto_url_enabled():
 def _target_url():
     if Config.CLOUDFLARE_TUNNEL_TARGET:
         return Config.CLOUDFLARE_TUNNEL_TARGET
-    return f"http://127.0.0.1:{Config.PORT or 8080}"
+    from ..helper.ext_utils.go_bridge import go_stream_url
+
+    # Go serves /stream and /dl itself and proxies every other page to Python.
+    return go_stream_url() or f"http://127.0.0.1:{Config.PORT or 8080}"
 
 
 async def _restart_with_http2(proc):

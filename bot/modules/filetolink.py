@@ -27,8 +27,25 @@ from bot.helper.ext_utils.status_utils import (
 from bot.helper.ext_utils.shortener_utils import short_url
 from bot.helper.telegram_helper.button_build import ButtonMaker
 from bot.helper.telegram_helper.compat import get_user_mention
-from bot.helper.telegram_helper.message_utils import edit_message, send_message
-from web.security import make_route_token
+from bot.helper.ext_utils.links_utils import is_telegram_link
+from bot.helper.ext_utils.split_parts import split_trims
+from bot.helper.ext_utils.stream_links import (
+    merge_blocker,
+    merge_title,
+    order_parts,
+    parse_stream_args,
+    timeline,
+    token_of,
+    uses_extras,
+)
+from bot.helper.telegram_helper.filters import CustomFilters
+from bot.helper.telegram_helper.message_utils import (
+    delete_links,
+    edit_message,
+    get_tg_link_message,
+    send_message,
+)
+from web.security import make_route_token, verify_route_token
 # Phase 2.12 — import canonical media helpers from tg_utils (deduplication)
 from bot.helper.telegram_helper.tg_utils import (
     MEDIA_TYPES,
@@ -313,15 +330,22 @@ def _stream_token(chat_id, message_id, unique_id):
     )
 
 
-async def create_filetolink_playlist(name, items):
+async def create_filetolink_playlist(name, items, *, min_items=2, **extra):
     """Persist a playlist only when MongoDB is available to both processes."""
-    if len(items) < 2 or not Config.BASE_URL or not Config.DATABASE_URL:
+    if len(items) < min_items or not Config.BASE_URL or not Config.DATABASE_URL:
         return None
     for _ in range(6):
         token = token_urlsafe(12)
-        if await database.add_filetolink_playlist(token, name, items):
+        if await database.add_filetolink_playlist(token, name, items, **extra):
             return f"{Config.BASE_URL.rstrip('/')}/playlist/{token}"
     return None
+
+
+async def _fresh_link(chat_id, message_id):
+    """A newly generated plain link revives its route token if it was deleted."""
+    token = _stream_token(chat_id, message_id, "")
+    await database.clear_filetolink_link(token)
+    return token
 
 
 async def copy_to_bin(message):
@@ -358,7 +382,7 @@ async def copy_to_bin(message):
         return None
 
 
-async def prepare_stored_media(message):
+async def prepare_stored_media(message, expires_at=None):
     from bot.helper.ext_utils.go_bridge import publish_go_metadata
 
     media = get_media(message)
@@ -392,17 +416,19 @@ async def prepare_stored_media(message):
             
         await publish_go_metadata(
             getattr(copied, "_client", None), bin_channel, copied.id, media,
-            get_filename(copied, media),
+            get_filename(copied, media), expires_at=expires_at,
         )
         return bin_channel, copied.id, media
     await publish_go_metadata(
         getattr(message, "_client", None), message.chat.id, message.id, media,
-        get_filename(message, media),
+        get_filename(message, media), expires_at=expires_at,
     )
     return message.chat.id, message.id, media
 
 
-def build_caption(title, filename, readable_size, stream_link, download_link):
+def build_caption(
+    title, filename, readable_size, stream_link, download_link, expires_in=""
+):
     title = title.replace("✦ ", "").strip()
     safe_filename = escape(str(filename))
     safe_size = escape(str(readable_size))
@@ -415,8 +441,13 @@ def build_caption(title, filename, readable_size, stream_link, download_link):
         "<i>Your secure media links are ready.</i>\n\n"
         "╭─ <b>FILE DETAILS</b>\n"
         f"├─ <b>Name</b> : <code>{safe_filename}</code>\n"
-        f"╰─ <b>Size</b> : <code>{safe_size}</code>\n\n"
-        f"<b>⬇️ DOWNLOAD</b>\n<a href=\"{safe_download_href}\">"
+        + (
+            f"├─ <b>Size</b> : <code>{safe_size}</code>\n"
+            f"╰─ <b>Expires In</b> : <code>{escape(expires_in)}</code>\n\n"
+            if expires_in
+            else f"╰─ <b>Size</b> : <code>{safe_size}</code>\n\n"
+        )
+        + f"<b>⬇️ DOWNLOAD</b>\n<a href=\"{safe_download_href}\">"
         f"{safe_download_text}</a>\n\n"
         f"<b>▶️ STREAM</b>\n<a href=\"{safe_stream_href}\">"
         f"{safe_stream_text}</a>"
@@ -455,9 +486,7 @@ async def process_media_message(client, message, reply_to_msg):
     
     try:
         chat_id, message_id, stored_media = await prepare_stored_media(reply_to_msg)
-        unique_id = getattr(stored_media, "file_unique_id", "")
-            
-        secure_hash = _stream_token(chat_id, message_id, unique_id)
+        secure_hash = await _fresh_link(chat_id, message_id)
             
         markup, stream_link, download_link = await generate_link_markup(chat_id, message_id, filename, secure_hash)
         
@@ -488,10 +517,22 @@ async def link_command_handler(client, message):
         await send_filetolink_status(message)
         return
 
+    if Config.DISABLE_STREAM:
+        await send_message(message, STREAM_OFF)
+        return
+
     if not Config.BASE_URL:
         await send_message(message, "BASE_URL is not configured in the bot settings.")
         return
-        
+
+    extras = parse_stream_args(_without_batch(input_list[1:]))
+    if extras["delete"]:
+        await _delete_link(message, extras)
+        return
+    if uses_extras(extras):
+        await _extras_links(client, message, extras)
+        return
+
     if not message.reply_to_message:
         await send_message(message, "Please reply to a media file to generate links.")
         return
@@ -524,9 +565,7 @@ async def link_command_handler(client, message):
                 media = get_media(msg)
                 filename = get_filename(msg, media)
                 t_chat_id, t_message_id, stored_media = await prepare_stored_media(msg)
-                unique_id = getattr(stored_media, "file_unique_id", "")
-                    
-                secure_hash = _stream_token(t_chat_id, t_message_id, unique_id)
+                secure_hash = await _fresh_link(t_chat_id, t_message_id)
                 playlist_items.append(
                     {"token": secure_hash, "name": filename}
                 )
@@ -571,6 +610,311 @@ async def link_command_handler(client, message):
         await process_media_message(client, message, message.reply_to_message)
 
 
+STREAM_OFF = (
+    "<b>✦ STREAMING IS DISABLED</b>\n"
+    "<i>The bot owner turned FileToLink off in Module Settings.</i>"
+)
+_DB_NEEDED = (
+    "<b>✦ DATABASE REQUIRED</b>\n"
+    "<i>Expiring links, cover art, playlists, merged playback and link "
+    "deletion need DATABASE_URL.</i>"
+)
+
+
+def _without_batch(parts):
+    out = list(parts)
+    if "-i" in out:
+        at = out.index("-i")
+        del out[at : at + 2]
+    return out
+
+
+def _batch_count(parts):
+    if "-i" not in parts:
+        return 1
+    at = parts.index("-i")
+    value = parts[at + 1] if at + 1 < len(parts) else ""
+    return int(value) if value.isdigit() else None
+
+
+def extras_usage():
+    from bot.helper.telegram_helper.bot_commands import BotCommands
+
+    cmd = f"/{BotCommands.FileToLinkCommand[0]}"
+    return (
+        "<b>✦ FILETOLINK</b>\n"
+        f"╭─ <b>Reply</b> : <code>{cmd}</code> to a media file\n"
+        f"├─ <b>Batch</b> : <code>{cmd} -i 10</code> in reply to the first file\n"
+        f"├─ <b>Telegram Link</b> : <code>{cmd} [link]</code> or "
+        f"<code>{cmd} [link]-[last id]</code>\n"
+        f"├─ <b>Playlist</b> : <code>{cmd} -pl [name] [link range]</code>\n"
+        f"├─ <b>Continuous Video</b> : <code>{cmd} -m [name] [link range]</code>\n"
+        f"├─ <b>Cover Art</b> : <code>{cmd} -t [photo link] [link]</code>\n"
+        f"├─ <b>Self Expiring</b> : <code>{cmd} -ttl 1d2h3m [link]</code>\n"
+        f"╰─ <b>Delete</b> : <code>{cmd} [stream or playlist link] -d</code>\n\n"
+        "<i>-m plays split parts back to back on one timeline. It is unrelated "
+        "to -m in /mirror and /leech. Owner or sudo only for -d.</i>"
+    )
+
+
+def _card(title, note, rows):
+    text = f"<b>✦ {title}</b>\n<i>{note}</i>\n\n"
+    for index, (label, value) in enumerate(rows):
+        edge = "╰─" if index == len(rows) - 1 else ("╭─" if index == 0 else "├─")
+        text += f"{edge} <b>{label}</b> : <code>{escape(str(value))}</code>\n"
+    return text.rstrip("\n")
+
+
+async def _collect_sources(client, message, args, count, max_batch):
+    if args["link"]:
+        found, source = await get_tg_link_message(args["link"])
+        if source == "user" and not Config.effective_bin_channel():
+            raise ValueError(
+                "Links from chats the bot cannot read need BIN_CHANNEL."
+            )
+        if isinstance(found, list):
+            links = found[:max_batch]
+            messages = []
+            for link in links:
+                try:
+                    one, _ = await get_tg_link_message(link)
+                    messages.append(one)
+                except Exception as error:
+                    LOGGER.warning(f"FileToLink skipped {link}: {error}")
+            return messages, len(links)
+        return [found], 1
+    reply = message.reply_to_message
+    if count == 1:
+        return [reply], 1
+    found = await client.get_messages(
+        message.chat.id, list(range(reply.id, reply.id + count))
+    )
+    return list(found or []), count
+
+
+async def _resolve_poster(spec):
+    if not spec:
+        return None
+    if not is_telegram_link(spec):
+        return {"url": spec}
+    found, _ = await get_tg_link_message(spec)
+    if isinstance(found, list) or not found or getattr(found, "empty", False):
+        raise ValueError("The cover art link must point to one message.")
+    if Config.effective_bin_channel():
+        copied = await copy_to_bin(found)
+        if copied:
+            return {"chat_id": int(copied.chat.id), "message_id": int(copied.id)}
+    return {"chat_id": int(found.chat.id), "message_id": int(found.id)}
+
+
+async def _extras_links(client, message, args):
+    if database.db is None:
+        await send_message(message, _DB_NEEDED)
+        return
+    if not args["link"] and not message.reply_to_message:
+        await send_message(message, extras_usage())
+        return
+    max_batch = max(1, int(Config.MAX_BATCH_FILES or 50))
+    count = _batch_count((message.text or "").split()[1:])
+    if count is None or not 1 <= count <= max_batch:
+        await send_message(message, f"Batch count must be between 1 and {max_batch}.")
+        return
+
+    status = await send_message(message, "<i>◷ Generating links...</i>")
+    try:
+        sources, asked = await _collect_sources(client, message, args, count, max_batch)
+        poster = await _resolve_poster(args["poster"])
+    except Exception as error:
+        LOGGER.error(f"FileToLink source resolution failed: {error}")
+        await edit_message(
+            status,
+            f"<b>✦ COULD NOT READ THAT LINK</b>\n<i>{escape(str(error))}</i>",
+        )
+        return
+
+    picked = [
+        (msg, get_media(msg))
+        for msg in sources
+        if msg and not getattr(msg, "empty", False) and get_media(msg)
+    ]
+    if not picked:
+        await edit_message(status, "<b>✦ NO MEDIA FOUND</b>\n<i>Nothing to link.</i>")
+        return
+
+    def name_of(item):
+        return get_filename(item[0], item[1])
+
+    merge = args["merge"] and len(picked) > 1
+    is_split = False
+    if merge:
+        blocker = merge_blocker(picked, asked, lambda item: escape(name_of(item)))
+        if blocker:
+            await edit_message(status, blocker)
+            return
+        picked, is_split = order_parts(picked, name_of)
+
+    ttl = args["ttl"]
+    exp = int(time() + ttl) if ttl else None
+    expires_in = get_readable_time(ttl) if ttl else ""
+    minted = []
+    for msg, media in picked:
+        try:
+            chat_id, message_id, _ = await prepare_stored_media(msg, expires_at=exp)
+        except Exception as error:
+            LOGGER.error(f"FileToLink failed for {getattr(msg, 'id', '?')}: {error}")
+            continue
+        token = _stream_token(chat_id, message_id, "")
+        if exp or poster:
+            if not await database.set_filetolink_link(token, exp=exp, poster=poster):
+                continue
+        else:
+            await database.clear_filetolink_link(token)
+        minted.append((token, name_of((msg, media)), media))
+    if not minted:
+        await edit_message(status, "<b>✦ LINK GENERATION FAILED</b>\n<i>Try again.</i>")
+        return
+
+    total = sum(getattr(media, "file_size", 0) or 0 for *_, media in minted)
+    items = [{"token": token, "name": name} for token, name, _ in minted]
+    buttons = ButtonMaker()
+    rows = [("Size", get_readable_file_size(total)), ("Files", f"{len(minted)} of {asked}")]
+
+    if merge and len(minted) > 1:
+        durs = [int(getattr(media, "duration", 0) or 0) for *_, media in minted]
+        trims = [0] * len(minted)
+        if is_split:
+            trims = split_trims([name for _, name, _ in minted]) or trims
+        runtime = timeline(durs, trims)[1]
+        title = args["name"] or merge_title(minted[0][1]) or "Merged Video"
+        page = await create_filetolink_playlist(
+            title, items, exp=exp, merged=True, durs=durs, trims=trims
+        )
+        if not page:
+            await edit_message(status, "<b>✦ COULD NOT SAVE THE MERGED VIDEO</b>")
+            return
+        watch = page.replace("/playlist/", "/watch/", 1)
+        rows = [("Name", title), *rows, ("Runtime", get_readable_time(runtime))]
+        if expires_in:
+            rows.append(("Expires In", expires_in))
+        buttons.url_button("▶️ PLAY ALL", watch, style=ButtonStyle.PRIMARY)
+        buttons.url_button("▤ PARTS", page)
+        await edit_message(
+            status,
+            _card(
+                "MERGED VIDEO READY",
+                f"All {len(minted)} parts play as one continuous video.",
+                rows,
+            ),
+            buttons.build_menu(2),
+        )
+        return
+
+    if args["playlist"]:
+        title = args["name"] or minted[0][1] or "Playlist"
+        page = await create_filetolink_playlist(title, items, min_items=1, exp=exp)
+        if not page:
+            await edit_message(status, "<b>✦ COULD NOT SAVE THE PLAYLIST</b>")
+            return
+        rows = [("Name", title), *rows]
+        if expires_in:
+            rows.append(("Expires In", expires_in))
+        buttons.url_button("▶️ OPEN PLAYLIST", page, style=ButtonStyle.PRIMARY)
+        await edit_message(
+            status,
+            _card("PLAYLIST READY", "One page for every file.", rows),
+            buttons.build_menu(1),
+        )
+        return
+
+    for index, (token, name, media) in enumerate(minted, start=1):
+        markup, stream_link, download_link = await generate_link_markup(
+            0, 0, name, token
+        )
+        caption = build_caption(
+            "YOUR LINKS ARE READY" if len(minted) == 1 else f"BATCH FILE {index}",
+            name,
+            get_readable_file_size(getattr(media, "file_size", 0) or 0),
+            stream_link,
+            download_link,
+            expires_in,
+        )
+        if len(minted) == 1:
+            await edit_message(status, caption, markup)
+            return
+        await send_message(message, caption, markup)
+    page = await create_filetolink_playlist(
+        f"FileToLink batch ({len(minted)} files)", items, exp=exp
+    )
+    if page:
+        buttons.url_button("▶️ OPEN PLAYLIST", page, style=ButtonStyle.PRIMARY)
+    if expires_in:
+        rows.append(("Expires In", expires_in))
+    await edit_message(
+        status,
+        _card("BATCH COMPLETED", "Every link is ready.", rows),
+        buttons.build_menu(1) if page else None,
+    )
+
+
+async def _delete_link(message, args):
+    if not await CustomFilters.sudo("", message):
+        await send_message(
+            message,
+            "<b>✦ NOT ALLOWED</b>\n<i>Only the owner or a sudo user can delete links.</i>",
+        )
+        return
+    if database.db is None:
+        await send_message(message, _DB_NEEDED)
+        return
+    target = None
+    for candidate in [*args["urls"], *args["name"].split()]:
+        target = token_of(candidate)
+        if target:
+            break
+    if not target:
+        await send_message(message, extras_usage())
+        return
+
+    from bot.helper.ext_utils.go_bridge import forget_go_metadata
+
+    listing = await database.get_filetolink_playlist(target)
+    if listing and not listing.get("deleted"):
+        await database.revoke_filetolink_playlist(target)
+        for item in listing.get("items") or []:
+            subject = verify_route_token(item.get("token"), get_web_secret(), "stream")
+            if subject:
+                await forget_go_metadata(*subject)
+        kind = "MERGED VIDEO" if listing.get("merged") else "PLAYLIST"
+        await send_message(
+            message,
+            _card(
+                f"{kind} DELETED",
+                "It and every link inside it no longer play.",
+                [
+                    ("Name", listing.get("name") or target),
+                    ("Links Removed", len(listing.get("items") or [])),
+                ],
+            ),
+        )
+        await delete_links(message)
+        return
+
+    subject = verify_route_token(target, get_web_secret(), "stream")
+    if subject is None:
+        await send_message(
+            message,
+            _card("NOTHING FOUND", "No such link. It may already be deleted.", [("Link", target)]),
+        )
+        return
+    await database.revoke_filetolink_link(target)
+    await forget_go_metadata(*subject)
+    await send_message(
+        message,
+        _card("LINK DELETED", "It will no longer play or download.", [("Link", target)]),
+    )
+    await delete_links(message)
+
+
 def _is_automatic_media_candidate(message, *, require_user=False):
     """Reject media generated by Amaterasu or another bot.
 
@@ -592,7 +936,7 @@ def _is_automatic_media_candidate(message, *, require_user=False):
 
 async def private_media_handler(client, message):
     from bot import user_data
-    if not Config.BASE_URL:
+    if not Config.BASE_URL or Config.DISABLE_STREAM:
         raise ContinuePropagation
     if not _is_automatic_media_candidate(message, require_user=True):
         raise ContinuePropagation
@@ -618,6 +962,7 @@ def _blocked_channel_ids():
 async def channel_media_handler(client, message):
     if not (
         Config.BASE_URL
+        and not Config.DISABLE_STREAM
         and Config.CHANNEL
         and _is_automatic_media_candidate(message)
     ):
@@ -634,7 +979,7 @@ async def channel_media_handler(client, message):
 
     try:
         chat_id, message_id, stored_media = await prepare_stored_media(message)
-        secure_hash = _stream_token(chat_id, message_id, getattr(stored_media, "file_unique_id", ""))
+        secure_hash = await _fresh_link(chat_id, message_id)
         markup, stream_link, download_link = await generate_link_markup(chat_id, message_id, filename, secure_hash)
         caption = build_caption("𝗖𝗵𝗮𝗻𝗻𝗲𝗹 𝗙𝗶𝗹𝗲 𝗥𝗲𝗮𝗱𝘆", filename, readable_size, stream_link, download_link)
         try:

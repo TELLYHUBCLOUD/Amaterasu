@@ -785,8 +785,8 @@ async def test_command_sync_sets_and_reads_back_the_complete_menu(monkeypatch):
 
     count = await command_sync.sync_bot_commands()
 
-    assert count == 61
-    assert len(fake_bot.registered) == 61
+    assert count == 72
+    assert len(fake_bot.registered) == 72
 
 
 def test_filetolink_caption_icons_match_buttons():

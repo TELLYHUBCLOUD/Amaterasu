@@ -5,7 +5,7 @@
 **The Absolute Pinnacle of Telegram Mirroring and Leeching**
 
 <p align="center">
-  <a href="#"><img src="https://img.shields.io/badge/Version-1.7.0-orange?style=for-the-badge&logo=rocket"></a>
+  <a href="#"><img src="https://img.shields.io/badge/Version-1.8.0-orange?style=for-the-badge&logo=rocket"></a>
   <a href="#"><img src="https://img.shields.io/github/repo-size/its-niloy/Amaterasu?color=FF4500&label=Size&style=for-the-badge"></a>
   <a href="#"><img src="https://img.shields.io/github/license/its-niloy/Amaterasu?style=for-the-badge&color=FF8C00"></a>
   <br>
@@ -83,6 +83,15 @@
   - [Rclone Paths](#rclone-paths)
   - [Upload Destination Shortcuts](#upload-destination-shortcuts)
 - [🌐 FileToLink Streaming Server](#filetolink-streaming-server)
+- [🧩 Power Features](#power-features)
+  - [Staged Torrents](#staged-torrents)
+  - [Seedr.cc Cloud Torrents](#seedr)
+  - [AllDebrid Magnets & Torrents](#alldebrid)
+  - [Telegram Clone](#telegram-clone)
+  - [Auto-Leech](#auto-leech)
+  - [Rclone Library](#rclone-library)
+  - [Encrypted User Sessions](#encrypted-user-sessions)
+  - [Plugin Marketplace](#plugin-marketplace)
 - [📡 RSS Automation](#rss-automation)
 - [🔑 User Roles & Permissions](#user-roles--permissions)
 - [🗂️ Amaterasu Index — Google Drive Index Generation](#amaterasu-index)
@@ -135,16 +144,18 @@ It converges five industrial download engines (Aria2c, qBittorrent, JDownloader,
 
 | Category | Features |
 |---|---|
-| **Download Sources** | Direct links, recursive Google Drive Index folders, Torrents (magnet & .torrent), Mega, TeraBox, Google Drive, Rclone remotes, Usenet (NZB), JDownloader, YouTube & 1800+ yt-dlp sites, Telegram files & links |
+| **Download Sources** | Direct links, recursive Google Drive Index folders, Torrents (magnet & .torrent), storage-safe staged torrents, Seedr.cc cloud torrents, AllDebrid magnets & .torrent files, Mega, TeraBox, Google Drive, Rclone remotes, Usenet (NZB), JDownloader, YouTube & 1800+ yt-dlp sites, Telegram files & links |
 | **Upload Destinations** | Google Drive, Rclone remotes (OneDrive, Dropbox, S3, etc.), Mega, Telegram (as document or media), DDL hosters (GoFile, BuzzHeavier, PixelDrain, DevUploads, VikingFile) |
-| **Leech Features** | Custom prefixes & suffixes, captions, auto-split for large files, hybrid leech (bot + user session), equal splits, media grouping, thumbnail layouts |
+| **Leech Features** | Custom prefixes & suffixes, captions, auto-split for large files (FFmpeg or binary chunks), hybrid leech (bot + user session), equal splits, media grouping, thumbnail layouts, TMDb poster auto-thumbnails, private PM output, leech-only dump delivery |
 | **Media Processing** | FFmpeg integration, audio/video conversion (`-ca`, `-cv`), custom metadata injection (`-meta`), sample video generation (`-sv`), screenshot extraction (`-ss`), MediaInfo reports |
-| **File Management** | Extract (`.zip`, `.rar`, `.7z`, `.tar`), archive with password, join split files, rename, auto-rename templates, name substitution via regex |
-| **Search** | Torrent search via qBittorrent plugins, Google Drive search, Usenet/NZBHydra search, IMDB lookup |
-| **Automation** | RSS feed monitoring with include/exclude filters, bulk download from text files, multi-link batch processing |
-| **Streaming** | Built-in FileToLink web server with token-based access control, URL shortening, rate limiting, and multi-bot load balancing |
+| **File Management** | Extract (`.zip`, `.rar`, `.7z`, `.tar`) including nested archives, archive with password, join split files, rename, auto-rename templates, Smart Auto Rename with TMDb / IMDb / TVDB / Kitsu / Cinemeta metadata, name substitution via regex |
+| **Search** | Torrent search via Jackett / Prowlarr or qBittorrent plugins, Google Drive search, Rclone library search, Usenet/NZBHydra search, IMDB lookup |
+| **Automation** | RSS feed monitoring with include/exclude filters, auto-leech of direct media links, keyword blacklist, bulk download from text files, multi-link batch processing |
+| **Streaming** | Built-in FileToLink web server with token-based access control, URL shortening, rate limiting, multi-bot load balancing, merged playback of split parts, self-expiring links, cover art and link deletion |
+| **Telegram Clone** | Copy Telegram messages or ranges between chats with album grouping, type/extension/regex filters, FloodWait retry and per-user sessions for private chats |
+| **Privacy** | Per-user Telegram sessions encrypted with a passphrase (scrypt + AES-256-GCM), encrypted export/import of user settings |
 | **Telegram UX** | NEO-inspired `✦` panel cards, compact information-preserving task rows, consistent navigation/action labels, and an unchanged monospace System Metrics block |
-| **Admin Tools** | Shell access, async/sync Python exec, log retrieval, broadcast messaging, session restart, user management |
+| **Admin Tools** | Shell access, async/sync Python exec, log retrieval, broadcast messaging, session restart, user management, `/memory` usage dashboard, Uptime Kuma heartbeat, plugin marketplace |
 | **Runtime** | Python Telegram bot + web UI |
 | **Deployment** | Docker & Docker Compose (buildx) |
 | **Required config** | `BOT_TOKEN`, `TELEGRAM_API`, `TELEGRAM_HASH`, `OWNER_ID`, `DATABASE_URL` |
@@ -676,6 +687,9 @@ All variables go inside `config.py`. Copy `config_sample.py` as your starting te
 | `LOGIN_PASS` | `str` | `""` | Password for `/login` command (restricts unauthorized access) |
 | `SET_COMMANDS` | `bool` | `True` | If `True`, registers bot commands in Telegram's command menu |
 | `TIMEZONE` | `str` | `""` | Timezone for messages and the daily 06:00 automatic restart (e.g., `Asia/Dhaka`) |
+| `USER_SESSION_KEY_TTL` | `int` | `43200` | Seconds a per-user session stays unlocked after its passphrase is entered (12 hours) |
+| `USER_SESSION_IDLE` | `int` | `600` | Seconds an idle per-user session client stays connected before it is stopped |
+| `USER_SESSION_MAX_CLIENTS` | `int` | `8` | Maximum per-user session clients running at once |
 
 ### 3. Chat & Permissions
 
@@ -706,6 +720,14 @@ All variables go inside `config.py`. Copy `config_sample.py` as your starting te
 | `LEECH_CAPTION` | `str` | `""` | Custom caption template for uploaded files |
 | `THUMBNAIL_LAYOUT` | `str` | `""` | Default thumbnail layout (e.g., `3x3`) |
 | `EXCLUDED_EXTENSIONS` | `str` | `""` | Space-separated file extensions to skip during upload |
+| `MEDIA_SPLIT` | `bool` | `True` | Split large videos with FFmpeg (`.part001.mkv`). `False` uses binary chunks (`.mkv.001`). Each user can override it in `/usetting` → Leech Settings |
+| `SMART_AUTORENAME` | `bool` | `False` | Rename leeched movies and episodes from TMDb / IMDb / TVDB / Kitsu / Cinemeta metadata. See [Smart Auto Rename](#smart-auto-rename) |
+| `AUTO_THUMBNAIL` | `bool` | `False` | Use the TMDb poster as thumbnail when a file has no other thumbnail. Needs `TMDB_ACCESS_TOKEN` |
+| `PRIVATE_OUTPUT` | `bool` | `False` | Send finished files and links only to the user's bot PM; the group gets the status and a PM button |
+| `BLACKLISTED_KEYWORDS` | `str` | `""` | Space-separated keywords (e.g. `hdcam camrip`). Tasks whose name or link contains one as a whole word are cancelled. Users can set their own list |
+| `AUTO_LEECH` | `bool` | `False` | Master switch for [Auto-Leech](#auto-leech) of direct media links |
+| `AUTO_LEECH_CHATS` | `str` | `""` | Space-separated chat/user IDs where auto-leech runs. Empty = all authorized chats |
+| `AUTO_LEECH_MAX_LINKS` | `int` | `10` | Max links auto-leeched from one message (`0` = unlimited) |
 
 ### HyperDL / HyperUP Setup
 
@@ -786,7 +808,8 @@ Troubleshooting:
 | `GDRIVE_ID` | `str` | `""` | Default Google Drive folder ID for mirror uploads |
 | `GD_DESP` | `str` | `""` | Description text for the GDrive destination |
 | `IS_TEAM_DRIVE` | `bool` | `False` | Set `True` if `GDRIVE_ID` is a Shared/Team Drive |
-| `STOP_DUPLICATE` | `bool` | `False` | Check for duplicate files on GDrive before uploading |
+| `STOP_DUPLICATE` | `bool` | `False` | Check for duplicate files on GDrive or the Rclone library before uploading. Skip it for one task with `-ssd` / `-dup` |
+| `STOP_DUPLICATE_MIN_SIZE` | `int` | `0` | Only run the duplicate check for tasks of at least this many MB (`0` = all sizes) |
 | `INDEX_URL` | `str` | `""` | GDrive Index URL for generating direct links — deploy one with [Amaterasu Index](#amaterasu-index) |
 | `USE_SERVICE_ACCOUNTS` | `bool` | `False` | Use Service Account JSON files for GDrive operations |
 
@@ -801,6 +824,9 @@ Troubleshooting:
 | `RCLONE_SERVE_PORT` | `int` | `0` | Port for Rclone serve |
 | `RCLONE_SERVE_USER` | `str` | `""` | Basic auth username for Rclone serve |
 | `RCLONE_SERVE_PASS` | `str` | `""` | Basic auth password for Rclone serve |
+| `RCLONE_REMOTE` | `str` | `""` | Remote indexed by the [Rclone library](#rclone-library) commands and the Rclone duplicate check, e.g. `remote:` or `remote:path/` |
+| `REMOTE_BASE_PATH` | `str` | `""` | Base folder of `RCLONE_REMOTE` that Rclone serve links start from |
+| `RCLONE_USE_REMOTE_PREFIX` | `bool` | `True` | Add the remote name to Rclone serve links (`URL/remote/path`) |
 
 ### TeraBox
 
@@ -836,6 +862,7 @@ All limits are in **GB**. Set `0` to disable the limit.
 | `EXTRACT_LIMIT` | Max size for extraction operations |
 | `ARCHIVE_LIMIT` | Max size for archive/zip operations |
 | `STORAGE_LIMIT` | Max total storage usage on server |
+| `SEEDR_LIMIT` | Max size for Seedr downloads |
 
 ### 8. Torrent / Aria2c / qBittorrent
 
@@ -852,6 +879,13 @@ All limits are in **GB**. Set `0` to disable the limit.
 | `QUEUE_UPLOAD` | `int` | `0` | Max concurrent uploads |
 | `UPLOAD_PARALLELISM` | `int` | `0` | Concurrent file preparation per Telegram leech task. `0` scales to the eligible helper count with a minimum of 3 and maximum of 16; `1`-`16` sets an explicit limit. Upload admission is shared per client: one Premium file or two bot/non-Premium files; file parts still upload in parallel |
 | `WZGRAM_UPLOAD_POOL_PREMIUM` | `int` | `8` | Connections per Premium account upload (1-14), with two parts in flight on each. Higher can be faster but risks timeouts. Restart to apply |
+| `STAGED_TORRENT_STORAGE_PERCENT` | `int` | `50` | Share of current free disk (1–100) a [staged torrent](#staged-torrents) batch may use |
+| `SEEDR_EMAIL` | `str` | `""` | Seedr.cc account email for `-seedr`. Users can set their own in `/usetting` → Mirror → Seedr Tools |
+| `SEEDR_PASSWORD` | `str` | `""` | Seedr.cc account password |
+| `SEEDR_DELETE_FOLDER` | `bool` | `False` | Delete the Seedr folder after it is downloaded |
+| `DISABLE_SEEDR` | `bool` | `False` | Disable `-seedr`, `/seedrlink` and `/seedrclean` |
+| `ALLDEBRID_API_KEY` | `str` | `""` | AllDebrid key for `-ad` (links, magnets and `.torrent` files). Falls back to `DEBRID_LINK_API` when it is set as `ad:KEY` |
+| `ALLDEBRID_NO_SEED_TIMEOUT` | `int` | `180` | Seconds an `-ad` magnet may stall with no seeders before it is aborted (`0` = no limit) |
 
 ### 9. JDownloader & Usenet
 
@@ -878,6 +912,11 @@ All limits are in **GB**. Set `0` to disable the limit.
 | `SEARCH_API_LINK` | `str` | `""` | Torrent search API URL |
 | `SEARCH_LIMIT` | `int` | `0` | Max search results to display |
 | `SEARCH_PLUGINS` | `list` | `[]` | qBittorrent search plugin URLs |
+| `JACKETT_URL` | `str` | `""` | Jackett / Prowlarr URL or full Torznab endpoint for `/search`. Empty = qBittorrent plugins |
+| `JACKETT_API_KEY` | `str` | `""` | Jackett / Prowlarr API key |
+| `JACKETT_SEARCH_LIMIT` | `int` | `10` | Max Jackett results per search |
+| `JACKETT_SERIES_COOLDOWN` | `int` | `180` | Seconds between seasons when queueing "All Seasons" from a search result |
+| `TMDB_ACCESS_TOKEN` | `str` | `""` | TMDb API key (v3) or read access token (v4), used by `SMART_AUTORENAME` and `AUTO_THUMBNAIL` |
 
 ### 11. YouTube Tools
 
@@ -921,6 +960,7 @@ All limits are in **GB**. Set `0` to disable the limit.
 | `SHORTEN_ENABLED` | `bool` | `False` | Enable URL shortening for stream links |
 | `GLOBAL_RATE_LIMIT` | `bool` | `False` | Reserved legacy setting; not currently enforced |
 | `RATE_LIMIT_ENABLED` | `bool` | `False` | Reserved legacy setting; not currently enforced |
+| `DISABLE_STREAM` | `bool` | `False` | Stop new FileToLink links from being generated. Existing links keep working |
 
 `FILETOLINK_ADAPTIVE_STREAMING` enables latency-first playback chunks, adaptive ordered request windows, duplicate-chunk coalescing, file-reference refresh, and bounded worker failover. If the direct engine cannot initialize, Amaterasu falls back to WZGram's native streamer before sending response bytes. `FILETOLINK_GETFILE_CONCURRENCY` caps in-flight Telegram chunk requests per stream bot (default `8`), while `FILETOLINK_PREFETCH_CHUNKS` controls the maximum ordered look-ahead per transfer (default `4`). These values can be changed from `/bsetting`; the web stream service restarts automatically so the new values take effect immediately. Active transfers automatically receive a smaller prefetch window so simultaneous users share each worker fairly. `FILETOLINK_CACHE_MAX_MB` caps a single cached file (default `256`) and `FILETOLINK_CACHE_TOTAL_MAX_MB` caps total cache usage (default `2048`). Complete live responses populate the cache directly without a second Telegram download. Use `/link status` to inspect stream clients, tuning, storage config, and cache usage.
 
@@ -1016,6 +1056,15 @@ Each pattern is a Python regex. Invalid patterns are skipped with a warning. If 
 | `RSS_DELAY` | `int` | `0` | Seconds between RSS feed checks |
 | `RSS_CHAT` | `str` | `""` | Chat ID for RSS notifications |
 | `RSS_SIZE_LIMIT` | `int` | `0` | Max file size for RSS auto-downloads |
+| `CLONE_TG_LIMIT` | `int` | `10000` | Max messages one [Telegram clone](#telegram-clone) may copy (`0` = unlimited) |
+| `CLONE_CONTENT_TYPE` | `str` | `all` | Default content kept by Telegram clone: `doc`, `med` or `all` |
+| `CLONE_EXCLUDED_EXTENSIONS` | `str` | `""` | Space-separated extensions skipped by Telegram clone only |
+| `CLONE_FILTERS` | `dict` | `{}` | Default clone regex filters with keys `mn`, `xn`, `mc`, `xc`, e.g. `{'mn': '1080p', 'xc': 'sample'}` |
+| `DISABLE_PLUGINS` | `bool` | `False` | Unload every plugin and stop loading them at boot |
+| `PLUGIN_INDEXES` | `list` | `[]` | Extra plugin index URLs on top of the official one. Each must be a JSON file holding a `plugins` list |
+| `KUMA_URL` | `str` | `""` | Uptime Kuma push URL. When set, the bot pings it every 60 seconds |
+| `MEM_BUDGET` | `int` | `0` | Memory ceiling for transfer buffers in MB. `0` = auto (15% of the container limit) |
+| `MEM_DEEP_STATS` | `bool` | `False` | Add object counts to `/memory` (costs a full GC scan per call) |
 
 ---
 
@@ -1189,7 +1238,10 @@ credentials or perform account writes.
 | `/jdmirror` | `/jm` | Same as mirror but forces JDownloader engine |
 | `/nzbmirror` | `/nm` | Download a `.nzb` file via Sabnzbd → upload to cloud |
 | `/ytdl` | `/y` | Download from YouTube or 1800+ sites via yt-dlp → upload to cloud |
-| `/clone` | `/cl` | Copy a Google Drive / Rclone file or folder directly to your drive |
+| `/clone` | `/cl` | Copy a Google Drive / Rclone file or folder directly to your drive, or copy Telegram messages to other chats ([Telegram Clone](#telegram-clone)) |
+| `/qbstreammirror` | `/qsm` | [Staged torrent](#staged-torrents) mirror: downloads, uploads and deletes the torrent in batches that fit free disk |
+| `/seedrlink` | `/slink`, `/srlink` | Get direct HTTP download links for files in your Seedr.cc account |
+| `/seedrclean` | `/sclean`, `/seedrdel` | Delete everything in your Seedr.cc account |
 
 <a id="leech-commands"></a>
 
@@ -1202,6 +1254,7 @@ credentials or perform account writes.
 | `/jdleech` | `/jl` | Leech using JDownloader engine |
 | `/nzbleech` | `/nl` | Leech a `.nzb` via Sabnzbd → upload to Telegram |
 | `/ytdlleech` | `/yl` | Download from YouTube/yt-dlp sites → upload to Telegram |
+| `/qbstreamleech` | `/qsl` | [Staged torrent](#staged-torrents) leech: downloads, uploads and deletes the torrent in batches that fit free disk |
 
 <a id="upload-hoster-commands"></a>
 
@@ -1217,8 +1270,12 @@ credentials or perform account writes.
 
 | Command | Shortcut | Description |
 |---|---|---|
-| `/list` | — | Search your Google Drive(s) for files/folders |
-| `/search` | — | Search torrents via installed qBittorrent search plugins |
+| `/list` | — | Search your Google Drive(s) for files/folders. Offers a Google Drive / Rclone choice when `RCLONE_REMOTE` is set |
+| `/search` | — | Search torrents via Jackett / Prowlarr (when `JACKETT_URL` is set) or installed qBittorrent search plugins, with mirror/leech buttons on each result |
+| `/recent` | — | Show your recent [Rclone library](#rclone-library) searches |
+| `/latest` | — | Show the newest files in the Rclone library |
+| `/rclstorage` | — | Show used, free and total space of `RCLONE_REMOTE` |
+| `/rcldelete` | — | Find and delete a file or folder from the Rclone library (sudo confirms) |
 | `/nzbsearch` | `/ns` | Search Usenet via NZBHydra2 |
 | `/imdb` | — | Look up a movie or TV show on IMDB |
 | `/count` | — | Count files/folders in a Google Drive link |
@@ -1249,6 +1306,7 @@ credentials or perform account writes.
 | `/ping` | — | Check bot response latency |
 | `/help` | `/h` | Show all available commands with descriptions |
 | `/login` | — | Authenticate with bot password (if `LOGIN_PASS` is set) |
+| `/lockmysession` | `/lms` | Lock your [encrypted user session](#encrypted-user-sessions) right away and wipe its key from memory |
 
 <a id="media--file-tools"></a>
 
@@ -1283,6 +1341,9 @@ credentials or perform account writes.
 | `/restartses` | `/rses` | Sudo | Restart all user/helper sessions |
 | `/purge` | `/clear_drive` | Sudo | Scan and bulk-delete contents from a Google Drive folder |
 | `/rss` | — | Authorized | Open the RSS feed management panel |
+| `/rcrefreshindex` | — | Sudo | Rebuild the Rclone library index now |
+| `/memory` | `/mem` | Sudo | Memory usage dashboard: process RSS, caches, budget and trend |
+| `/plugins` | — | Sudo | [Plugin marketplace](#plugin-marketplace): browse, install from `.zip` / GitHub / index; enable, disable and remove are owner-only |
 
 <a id="drive-purge-manager"></a>
 
@@ -1459,6 +1520,31 @@ There are two primary ways the Auto-Rename Engine works:
 
 **Mode 2: Download Tasks**
 - When you start a mirror/leech task (e.g., downloading a torrent or a yt-dlp link), the bot will automatically apply your Auto-Rename template to all files inside the task *before* they are uploaded to your cloud drive or Telegram.
+
+<a id="smart-auto-rename"></a>
+
+### 3. Smart Auto Rename
+
+Smart Auto Rename goes one step further than templates. It reads the release name and the media streams, looks the title up online, and renames leeched files to one clean standard, for example `The.Matrix.1999.1080p.BluRay.x264.mkv`.
+
+- **Detects:** movies, single episodes, episode ranges and season packs.
+- **Looks up:** TMDb, IMDb, TVDB, Kitsu (anime) and Cinemeta. TMDb needs `TMDB_ACCESS_TOKEN`.
+- **Turn it on:** set `SMART_AUTORENAME = True`, or toggle **Smart Autorename** in `/usetting` → Leech Settings.
+- **When it runs:** after extraction and compression, before splitting. It is skipped for zipped tasks, tasks with `-n`, and tasks with a name swap.
+- **Per task:** `-ssar` skips it. `-id tt18224594` (or an IMDb / TMDb URL) forces the title and adds a clickable IMDb / TMDb link to the caption.
+- **Split parts** keep the metadata of their parent file.
+
+**Extra caption placeholders** for `LEECH_CAPTION` and your user caption:
+
+| Placeholder | Value |
+|---|---|
+| `{smartcaption}`, `{smartcaptionv1}`, `{smartcaptionv2}` | The smart caption, in the default, v1 or v2 layout |
+| `{orig_filename}`, `{smart_filename}` | Original and new file name |
+| `{show_name}`, `{title}`, `{year}`, `{season}`, `{episode}` | Title details |
+| `{source}`, `{codec}`, `{encoder}`, `{bit_depth}`, `{hdr}`, `{audio_summary}`, `{subtitle}` | Release and stream details |
+| `{imdb_url}`, `{imdb_id}`, `{tmdb_url}`, `{tmdb_id}`, `{media_link}` | Metadata links |
+
+Related: `AUTO_THUMBNAIL = True` uses the TMDb poster as thumbnail when a file has no custom, yt-dlp or audio-cover thumbnail.
 
 ---
 
@@ -1871,6 +1957,17 @@ Every mirror/leech command supports powerful inline arguments. Combine them free
 | `-au [user]` | Direct link auth username | `/mirror link -au admin` |
 | `-ap [pass]` | Direct link auth password | `/mirror link -ap secret` |
 | `-h [headers]` | Custom HTTP headers | `/mirror link -h Referer: https://site.com` |
+| `-seedr` | Download a magnet or `.torrent` through your Seedr.cc account, then fetch it over HTTP | `/leech magnet -seedr` |
+| `-ad` | Resolve a link, magnet or `.torrent` through AllDebrid | `/mirror magnet -ad` |
+| `-ssar` | Skip Smart Auto Rename for this task | `/leech link -ssar` |
+| `-id [imdb/tmdb]` | Force the IMDb / TMDb title for Smart Auto Rename and add its link to the caption (leech only) | `/leech link -id tt18224594` |
+| `-ssd` / `-dup` | Skip the stop-duplicate check for this task | `/mirror link -ssd` |
+| `-ud [dumps]` | Telegram clone destinations: dump names, chat IDs (`id\|topic`), `pm` or `all` | `/clone t.me/c/123/10-50 -ud pm` |
+| `-ct [type]` | Telegram clone content: `all`, `med` or `doc` | `/clone link -ct med` |
+| `-ex [exts]` | Telegram clone: skip these extensions | `/clone link -ex srt nfo` |
+| `-mn` / `-xn [regex]` | Telegram clone: keep / drop file names matching a regex | `/clone link -mn 1080p` |
+| `-mc` / `-xc [regex]` | Telegram clone: keep / drop captions matching a regex | `/clone link -xc sample` |
+| `-fwd` | Telegram clone: forward with the "Forwarded from" header instead of copying | `/clone link -fwd` |
 
 ### Merge Videos into One File
 
@@ -2133,6 +2230,21 @@ Up to two ZIPs prepare at once, with at most 100 playlist files each. ZIPs, cach
 
 Overlapping ranges for the same anonymous client/resource are combined; HEAD, inline playback, and internal ZIP preparation do not increment completed-download totals. Playback bytes still count as delivered traffic. These are server-side delivery counters, not proof that a client saved a file. Client grouping hashes the connection address and user agent without persisting either; shared proxy addresses may group clients. In-progress coverage is bounded to 1024 pairs, 256 disjoint ranges per pair, and 24 hours; it resets on restart. This follows the shipped single-web-worker deployment and does not aggregate replicas.
 
+### Stream Link Extras
+
+| Use | Command |
+|---|---|
+| Telegram link or range | `/link [link]` or `/link [link]-[last id]` |
+| Playlist page | `/link -pl [name] [link range]` |
+| One continuous video from split parts | `/link -m [name] [link range]` |
+| Cover art | `/link -t [photo URL or t.me link] [link]` |
+| Self-expiring link | `/link -ttl 1d2h3m [link]` |
+| Delete a stream or playlist link (owner / sudo) | `/link [stream or playlist link] -d` |
+
+- **`-m`** checks that all parts are present and playable, sorts the `.partNNN` files and trims the split overlap. The player then plays every part on one timeline and preloads the next part before the current one ends. This `-m` is unrelated to `-m` in `/mirror` and `/leech`.
+- **Expired or deleted links** return `410 Gone` on every route: watch, stream, download, poster, tracks, subtitles, playlist pages and playlist ZIPs. Expiring links are cached by browsers only until they expire.
+- **`DISABLE_STREAM = True`** stops new links from being made. Existing links keep working.
+
 ### Multi-Token Load Balancing
 By default, tokens already configured in `HELPER_TOKENS` are reused as FileToLink workers, so they do not need to be entered again. Every helper must be able to read the effective BIN channel. Set `USE_HELPER_BOTS_FOR_FILETOLINK=False` to keep helpers dedicated to HyperDL/HyperUP.
 
@@ -2149,6 +2261,145 @@ Set `USE_LEECH_DUMP_AS_BIN_CHANNEL=True` to use `LEECH_DUMP_CHAT` for FileToLink
 | URL Shortening | `SHORTEN_ENABLED` | Shorten generated links via a URL shortener |
 | Global Rate Limit | `GLOBAL_RATE_LIMIT` | Reserved for compatibility; not currently enforced |
 | Session Rate Limit | `RATE_LIMIT_ENABLED` | Reserved for compatibility; not currently enforced |
+
+---
+
+<a id="power-features"></a>
+
+## 🧩 Power Features
+
+<a id="staged-torrents"></a>
+
+### Staged Torrents (Storage-Safe)
+
+`/qbstreammirror` (`/qsm`) and `/qbstreamleech` (`/qsl`) download a torrent in batches that fit the free disk. Each batch is uploaded and deleted before the next starts, so a 500 GB pack works on a 100 GB server.
+
+- `STAGED_TORRENT_STORAGE_PERCENT` (default `50`) sets how much of the current free space one batch may use. Every selected file must fit on its own.
+- `-s` file selection works before the first batch. `/select` is refused while a staged task runs.
+- Seeding and processing flags (`-d`, `-e`, `-z`, `-en`, `--merge`, `-seedr`, `-ad`, and others) are refused, because files are deleted after each batch. Mega is not a supported destination.
+- With `DATABASE_URL` plus `INCOMPLETE_TASK_NOTIFIER` or `INC_TASK_RESUME`, progress is saved, so a resumed task skips batches that already finished.
+
+<a id="seedr"></a>
+
+### Seedr.cc Cloud Torrents
+
+Add `-seedr` to a mirror or leech command with a magnet, a `.torrent` URL or a replied `.torrent` file. Seedr downloads the torrent in its cloud, then Amaterasu fetches the files over plain HTTP. This helps when torrents are slow or blocked on your server.
+
+- Set `SEEDR_EMAIL` and `SEEDR_PASSWORD`, or add your own account in `/usetting` → Mirror → **Seedr Tools**. That panel also shows used space and can clear storage.
+- `/seedrlink` lists direct download links for your Seedr files. `/seedrclean` empties your Seedr account.
+- `SEEDR_LIMIT` caps the size in GB. `SEEDR_DELETE_FOLDER` removes the folder from Seedr after the download.
+
+<a id="alldebrid"></a>
+
+### AllDebrid Magnets & Torrents
+
+Add `-ad` to resolve a host link, a magnet or a `.torrent` file through AllDebrid. Magnets and torrents are sent to AllDebrid, polled until ready, unlocked, then downloaded with the direct downloader. Set `ALLDEBRID_API_KEY`, or use an existing `DEBRID_LINK_API = "ad:KEY"`. A magnet that stalls with no seeders is aborted after `ALLDEBRID_NO_SEED_TIMEOUT` seconds and removed from your account.
+
+<a id="telegram-clone"></a>
+
+### Telegram Clone
+
+`/clone` on a `t.me` message link or range copies the messages to other chats, without downloading them.
+
+```text
+/clone https://t.me/c/1234567890/10-500
+/clone https://t.me/channel/42 -ud pm
+/clone https://t.me/c/1234567890/1-300 -ct med -mn 1080p -xc sample
+```
+
+- **Destinations:** `-ud` takes dump names, chat IDs (`id|topic`), `pm` or `all`. Without `-ud`, your Clone dump chats are used, then `LEECH_DUMP_CHAT`.
+- **Filters:** `-ct all|med|doc`, `-ex` extensions, `-mn` / `-xn` file-name regex, `-mc` / `-xc` caption regex. Defaults come from `CLONE_CONTENT_TYPE`, `CLONE_EXCLUDED_EXTENSIONS`, `CLONE_FILTERS` and `/usetting` → **Clone Settings**.
+- **Albums** stay together. FloodWait is retried. `-fwd` forwards with the "Forwarded from" header and is much cheaper for big ranges.
+- **Private chats** use your own [encrypted user session](#encrypted-user-sessions) when you have one. Chats that forbid forwarding are skipped, and the report lists `/leech` ranges to fetch them instead.
+- `CLONE_TG_LIMIT` (default `10000`) caps how many messages one clone may copy.
+
+<a id="auto-leech"></a>
+
+### Auto-Leech
+
+When `AUTO_LEECH = True` and a user turns on **Auto Leech** in `/usetting`, any direct video or audio link they post is leeched automatically. No command is needed.
+
+- Runs only in `AUTO_LEECH_CHATS`, or in all authorized chats when that is empty. The authorization and blocked-user checks run first.
+- `AUTO_LEECH_MAX_LINKS` caps links per message. Users can set their own limit and extra file extensions.
+
+### Keyword Blacklist
+
+`BLACKLISTED_KEYWORDS = "hdcam camrip predvd"` cancels any task whose name or link contains one of these words as a whole word. It is checked when aria2, qBittorrent and Seedr tasks start and when downloads finish. Users can set their own list in `/usetting`.
+
+### Private Output & Leech Dump Delivery
+
+- `PRIVATE_OUTPUT = True` sends finished files and links only to the user's PM. The group sees the status and a PM button.
+- **Bot PM** (per user, in `/usetting`) overrides `BOT_PM` for that user.
+- **Only Leech Dump** (per user) uploads straight into the first selected dump chat; any other selected dumps still get copies.
+
+<a id="rclone-library"></a>
+
+### Rclone Library
+
+Set `RCLONE_REMOTE` to index a remote. The index is built with `rclone lsjson` and refreshed every 10 minutes.
+
+| Command | What it does |
+|---|---|
+| `/list [query]` | Choose Google Drive or Rclone, then search. Filters: `--type`, `--min 500MB`, `--max 4GB`, `--date 7d` |
+| `/recent` | Your recent searches |
+| `/latest` | Newest files, with pages |
+| `/rclstorage` | Used, free and total space (`rclone about`) |
+| `/rcldelete [query]` | Delete a file or folder; only owner / sudo can confirm |
+| `/rcrefreshindex` | Rebuild the index now (sudo) |
+
+With `STOP_DUPLICATE = True`, mirrors to an Rclone destination are checked against this index too, with Rclone and cloud links to the copies found. `STOP_DUPLICATE_MIN_SIZE` skips the check for small tasks, and `-ssd` / `-dup` skips it for one task.
+
+### Jackett / Prowlarr Search
+
+Set `JACKETT_URL` and `JACKETT_API_KEY` and `/search` uses Jackett, Prowlarr or any Torznab endpoint. Results come 8 per page, with a season filter and buttons to start a qBittorrent mirror or leech. **All Seasons** queues every season, waiting `JACKETT_SERIES_COOLDOWN` seconds between them. Without Jackett, `/search` works as before.
+
+<a id="encrypted-user-sessions"></a>
+
+### Encrypted User Sessions
+
+Each user can store their own Telegram string session, so the bot can read private chats they belong to (used by [Telegram Clone](#telegram-clone)).
+
+1. In the bot's private chat, open `/usetting` → Misc Settings → **User Session**.
+2. Send a passphrase (at least 8 characters), then your string session. Both messages are deleted right away. Make a session with `/sessiongen`.
+3. The session is encrypted (scrypt + AES-256-GCM) and bound to your user ID. Only the encrypted record is stored.
+
+- **Unlocking:** the key stays unlocked in memory for `USER_SESSION_KEY_TTL` seconds (12 hours). After that the bot asks for your passphrase in PM.
+- **Locking:** `/lockmysession` (or **Lock Now** in settings) wipes the key at once.
+- **Limits:** idle clients stop after `USER_SESSION_IDLE` seconds. At most `USER_SESSION_MAX_CLIENTS` run at once.
+- The global `USER_SESSION_STRING` keeps working as before.
+
+### Settings Export & Import
+
+The **Export** and **Import** buttons on the main `/usetting` page move your personal settings between bots.
+
+- **Export** asks for a passphrase and sends back an encrypted `.json` file.
+- **Import** takes that file with the passphrase as its caption.
+- Permissions (`AUTH`, `SUDO`, `BLACKLIST`), file-backed settings (thumbnail, rclone config, token, cookies) and temporary tokens are never exported or imported.
+
+<a id="plugin-marketplace"></a>
+
+### Plugin Marketplace
+
+`/plugins` opens the plugin manager. A plugin is a folder with a `wzml_plugin.yml` manifest and its Python files. See [plugins/README.md](plugins/README.md) for the format.
+
+- **Install** from a `.zip` upload, a GitHub repository, or a plugin index (the official one plus `PLUGIN_INDEXES`).
+- **Safe extraction:** archives with path traversal, absolute paths or links are refused, and archive size, unpacked size and file count are limited.
+- **Permissions:** sudo users can browse and install. Only the owner can enable, disable or remove plugins.
+- **Bundled:** `anilist` (anime and manga lookup) and `mydramalist` (Asian drama lookup). Existing single-file plugins still load.
+- `DISABLE_PLUGINS = True` unloads every plugin.
+
+> [!WARNING]
+> Plugins run inside the bot with full access to its tokens, database and host. Only install plugins you trust.
+
+### Monitoring
+
+- **`/memory`** (sudo) shows process memory, registered caches, the transfer buffer budget (`MEM_BUDGET`) and a trend. Under memory pressure, caches are trimmed automatically. `MEM_DEEP_STATS = True` adds object counts.
+- **`KUMA_URL`** makes the bot ping an Uptime Kuma push monitor every 60 seconds, so you get an alert when it stops.
+
+### Split & Extract
+
+- **Binary split:** `MEDIA_SPLIT = False` (or the per-user toggle) splits large videos into raw byte chunks (`.mkv.001`, `.mkv.002`) instead of FFmpeg parts (`.part001.mkv`). It is faster, and the parts join back exactly.
+- **Nested archives:** `-e` now also extracts archives found inside the extracted files (for example a zip inside a rar), up to 3 passes, using the same password. An archive that fails is kept and uploaded instead of failing the task.
 
 ---
 

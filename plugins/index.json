@@ -1,0 +1,32 @@
+{
+  "$schema": "https://raw.githubusercontent.com/its-niloy/Amaterasu/main/plugins/index.schema.json",
+  "updated": "2026-12-04",
+  "plugins": [
+    {
+      "id": "anilist",
+      "name": "AniList",
+      "version": "1.0.0",
+      "author": "Amaterasu",
+      "description": "Search AniList for anime, characters and manga",
+      "tags": [
+        "anime",
+        "lookup"
+      ],
+      "repo": "its-niloy/Amaterasu@main",
+      "min_bot_version": "1.8.0"
+    },
+    {
+      "id": "mydramalist",
+      "name": "MyDramaList",
+      "version": "1.0.0",
+      "author": "Amaterasu",
+      "description": "Search MyDramaList for dramas and movies",
+      "tags": [
+        "media",
+        "lookup"
+      ],
+      "repo": "its-niloy/Amaterasu@main",
+      "min_bot_version": "1.8.0"
+    }
+  ]
+}

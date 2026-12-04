@@ -12,7 +12,21 @@ set -e
 
 # Target is the amaterasu container's web UI (same network via
 # network_mode: "service:amaterasu" in docker-compose)
-TARGET="${CLOUDFLARE_TUNNEL_TARGET:-http://localhost:8080}"
+TARGET="${CLOUDFLARE_TUNNEL_TARGET:-}"
+if [ -z "${TARGET}" ]; then
+    # Prefer the Go entry (streams in Go, other pages proxied to Python). The bot
+    # opens it before it starts the Python web server, so whichever answers first decides.
+    GO_TARGET="http://localhost:${AMATERASU_GO_STREAM_PORT:-8081}"
+    TARGET="http://localhost:8080"
+    for _ in $(seq 90); do
+        if curl -s -o /dev/null --max-time 2 "${GO_TARGET}/"; then
+            TARGET="${GO_TARGET}"
+            break
+        fi
+        curl -s -o /dev/null --max-time 2 "${TARGET}/" && break
+        sleep 2
+    done
+fi
 URL_FILE="${TUNNEL_URL_FILE:-/data/tunnel_url.txt}"
 
 echo "[tunnel] Starting cloudflared quick tunnel -> ${TARGET}"

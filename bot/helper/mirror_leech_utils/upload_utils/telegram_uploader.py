@@ -58,8 +58,10 @@ from ...ext_utils.media_utils import (
     get_multiple_frames_thumbnail,
     get_video_thumbnail,
 )
+from ...ext_utils.smart_autorename import smart_caption_context, split_media_filename
 from ...ext_utils.status_utils import get_readable_file_size, get_readable_time
 from ...ext_utils.telegram_destinations import parse_leech_dump_destinations
+from ...ext_utils.tmdb_utils import get_auto_thumbnail
 from ...telegram_helper.button_build import ButtonMaker
 from ...telegram_helper.message_utils import delete_message, send_message
 
@@ -151,10 +153,12 @@ class TelegramUploader:
         self._last_msg_in_group = False
         self._up_path = ""
         self._lprefix = ""
+        self._smart_autorename = False
         self._lsuffix = ""
         self._lcaption = ""
         self._lfont = ""
         self._bot_pm = False
+        self._private_output = False
         self._media_group = False
         self._is_private = False
         self._sent_msg = None
@@ -290,10 +294,14 @@ class TelegramUploader:
                 attr,
                 self._listener.user_dict.get(key) or getattr(Config, key, default),
             )
+        # A user's explicit BOT_PM choice overrides the owner default.
+        self._bot_pm = getattr(self._listener, "bot_pm", self._bot_pm)
+        self._private_output = getattr(self._listener, "private_output", False)
         self._lfont = resolve_leech_font(
             self._listener.user_dict,
             Config.LEECH_FONT,
         )
+        self._smart_autorename = getattr(self._listener, "smart_autorename", False)
 
         if self._thumb != "none" and not await aiopath.exists(self._thumb):
             self._thumb = None
@@ -456,23 +464,61 @@ class TelegramUploader:
         return True, self._split_quality_cache[family_key]
 
     async def _prepare_file(self, pre_file_, dirpath):
-        cap_file_ = file_ = pre_file_
+        file_ = pre_file_
         lprefix = self._lprefix
         lsuffix = self._lsuffix
         lcaption = self._lcaption
 
+        smart = smart_caption_context(
+            self._listener.file_details,
+            pre_file_,
+            self._smart_autorename,
+            prefix=self._lprefix,
+            suffix=self._lsuffix,
+        )
+        orig_filename = smart["orig_filename"]
+        smart_meta = smart["smart_meta"]
+        smartcaption_val = smart["smartcaption"]
+        if self._smart_autorename and smartcaption_val:
+            cap_file_ = smartcaption_val
+        elif self._smart_autorename and orig_filename:
+            cap_file_ = orig_filename
+        else:
+            cap_file_ = pre_file_
+
         if lprefix:
-            cap_file_ = lprefix.replace(r"\s", " ") + file_
+            cap_file_ = lprefix.replace(r"\s", " ") + cap_file_
             lprefix = re_sub(r"<.*?>", "", lprefix).replace(r"\s", " ")
             if not file_.startswith(lprefix):
                 file_ = f"{lprefix}{file_}"
 
         if lsuffix:
-            name, ext = ospath.splitext(cap_file_)
-            cap_file_ = name + lsuffix.replace(r"\s", " ") + ext
+            split_stem, split_ext, split_part = split_media_filename(cap_file_)
+            if split_part:
+                cap_file_ = (
+                    split_stem + lsuffix.replace(r"\s", " ") + split_ext + split_part
+                )
+            else:
+                name, ext = ospath.splitext(cap_file_)
+                cap_file_ = name + lsuffix.replace(r"\s", " ") + ext
             lsuffix = re_sub(r"<.*?>", "", lsuffix).replace(r"\s", " ")
 
         cap_mono = apply_leech_font(cap_file_, self._lfont)
+        if self._smart_autorename and (orig_filename or smartcaption_val):
+            cap_mono = f"<blockquote>{cap_mono}</blockquote>"
+
+        media_id_info = (
+            self._listener.file_details.get("media_id_info") or {}
+            if self._listener.is_leech
+            else {}
+        )
+        media_url = media_id_info.get("url", "")
+        media_label = media_id_info.get("label", "")
+        media_link_html = (
+            f'<a href="{media_url}">{media_label}</a>'
+            if media_url and media_label
+            else ""
+        )
         if lcaption:
             lcaption = re_sub(
                 r"(\\\||\\\{|\\\}|\\s)",
@@ -494,18 +540,48 @@ class TelegramUploader:
                 dur, qual, lang, subs = 0, split_quality, "", ""
             else:
                 dur, qual, lang, subs = await get_media_info(up_path, True)
+            qual = smart_meta.get("quality") or qual
+
             class SafeDict(dict):
                 def __missing__(self, key):
                     return f"{{{key}}}"
 
             cap_mono = parts[0].format_map(SafeDict(
-                filename=cap_file_,
+                filename=file_ if self._smart_autorename else cap_file_,
+                orig_filename=smart["display_orig"],
+                smart_filename=pre_file_,
+                smartcaption=smartcaption_val,
+                smartcaptionv1=smart["smartcaptionv1"],
+                smartcaptionv2=smart["smartcaptionv2"],
+                show_name=smart_meta.get("show_name", ""),
+                season=smart_meta.get("season", ""),
+                episode=smart_meta.get("episode", ""),
+                title=smart_meta.get("title", ""),
+                year=smart_meta.get("year", ""),
+                source=smart_meta.get("source", ""),
+                codec=smart_meta.get("codec", ""),
+                encoder=smart_meta.get("encoder", ""),
+                bit_depth=smart_meta.get("bit_depth", ""),
+                hdr=smart_meta.get("hdr", ""),
+                audio_summary=smart_meta.get("audio_summary", ""),
+                subtitle=smart_meta.get("subtitle", ""),
+                split_suffix=smart_meta.get("split_suffix", ""),
+                imdb_url=media_id_info.get("imdb_url") or "",
+                imdb_id=media_id_info.get("imdb_id") or "",
+                tmdb_url=media_id_info.get("tmdb_url") or "",
+                tmdb_id=media_id_info.get("tmdb_id") or "",
+                media_link=media_link_html,
                 size=get_readable_file_size(await aiopath.getsize(up_path)),
                 duration=get_readable_time(dur),
                 quality=qual,
                 languages=lang,
                 subtitles=subs,
-                md5_hash=await sync_to_async(get_md5_hash, up_path),
+                # Hashing rereads the whole file; skip it unless the template shows it.
+                md5_hash=(
+                    await sync_to_async(get_md5_hash, up_path)
+                    if "{md5_hash}" in parts[0]
+                    else ""
+                ),
                 mime_type=self._listener.file_details.get("mime_type", "text/plain"),
                 prefilename=self._listener.file_details.get("filename", ""),
                 precaption=self._listener.file_details.get("caption", ""),
@@ -523,6 +599,9 @@ class TelegramUploader:
                 lambda m: {"%%": "|", "&%&": "{", "$%$": "}"}[m.group()],
                 cap_mono,
             )
+
+        if media_link_html and media_url not in cap_mono:
+            cap_mono = f"{cap_mono}\n\n{media_link_html}" if cap_mono else media_link_html
 
         if len(file_) > 60:
             if is_archive(file_):
@@ -605,7 +684,9 @@ class TelegramUploader:
         ]
         for i in range(0, len(inputs), 10):
             batch = inputs[i : i + 10]
-            if self._bot_pm and self._sent_msg.chat.id != self._listener.user_id:
+            if (
+                self._bot_pm or self._private_output
+            ) and self._sent_msg.chat.id != self._listener.user_id:
                 try:
                     await _call_with_flood_retry(
                         TgClient.bot.send_media_group,
@@ -723,7 +804,9 @@ class TelegramUploader:
                     LOGGER.error(f"Failed To Send in BotPM:\n{err_msg}")
 
     async def _sequence_copies(self, src_chat):
+        private_output = getattr(self, "_private_output", False)
         prepared_entries = []
+        pm_only_originals = []
         for entry in self._upload_seq:
             if entry is None:
                 continue
@@ -785,7 +868,7 @@ class TelegramUploader:
                         f"Make sure bot has message delete permission: {e}"
                     )
                     continue
-            if self._bot_pm:
+            if self._bot_pm or private_output:
                 try:
                     await _call_with_flood_retry(
                         TgClient.bot.copy_message,
@@ -797,6 +880,13 @@ class TelegramUploader:
                         ),
                         reply_markup=reply_markup,
                     )
+                    if (
+                        private_output
+                        and chat_id == src_chat.id
+                        and not self._is_private
+                        and not in_dump
+                    ):
+                        pm_only_originals.append((copy_from_chat, copy_from_msg))
                 except Exception as err:
                     if not self._listener.is_cancelled:
                         err_msg = str(err)
@@ -824,7 +914,7 @@ class TelegramUploader:
             for destination in self._get_additional_copy_destinations()
             if (destination[1], destination[2]) != primary_destination
             and not (
-                self._bot_pm
+                (self._bot_pm or private_output)
                 and destination[1] == self._listener.user_id
                 and destination[2] is None
             )
@@ -882,6 +972,15 @@ class TelegramUploader:
             await gather(
                 *(forward_destination(*destination) for destination in destinations)
             )
+        # PRIVATE_OUTPUT: once every copy exists, drop the command-chat originals.
+        for chat_id, msg_id in pm_only_originals:
+            try:
+                await TgClient.bot.delete_messages(chat_id=chat_id, message_ids=msg_id)
+            except Exception as err:
+                LOGGER.warning(
+                    "PRIVATE_OUTPUT could not remove the group copy: %s",
+                    str(err) or repr(err),
+                )
 
     async def _upload_file_task(self, file_, f_path, dirpath, user_session, seq_idx):
         # Large folders may contain thousands of files. Creating their tasks is
@@ -1403,6 +1502,26 @@ class TelegramUploader:
                         "Telegram audio thumbnail extraction",
                     )
                     generated_thumbs.append(thumb)
+
+            user_dict = self._listener.user_dict
+            if (
+                not is_image
+                and thumb is None
+                and (
+                    user_dict.get("AUTO_THUMBNAIL")
+                    if "AUTO_THUMBNAIL" in user_dict
+                    else Config.AUTO_THUMBNAIL
+                )
+            ):
+                thumb = await self._optional_upload_metadata(
+                    get_auto_thumbnail(
+                        file or self._listener.name,
+                        force_document or self._listener.as_doc,
+                    ),
+                    "TMDb auto thumbnail",
+                    timeout=45,
+                )
+                generated_thumbs.append(thumb)
 
             if telegraph_task is not None:
                 telegraph_url = await telegraph_task

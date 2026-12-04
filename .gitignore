@@ -56,6 +56,12 @@ htmlcov/
 tests/
 !tests/
 tests/*
+!tests/test_user_sessions.py
+!tests/test_search_jackett_rclone.py
+!tests/test_download_engine_ports.py
+!tests/test_smart_autorename_port.py
+!tests/test_telegram_clone_ports.py
+!tests/test_wzml_ports.py
 !tests/test_native_terabox_port.py
 !tests/test_user_leech_font.py
 !tests/test_status_network_metrics.py
@@ -93,6 +99,7 @@ tests/*
 !tests/test_database_connection_readiness.py
 !tests/test_podman_firewall.py
 !tests/test_shutdown_signals.py
+!tests/test_stop_duplicate_port.py
 
 # Web UI (Svelte) build output and dependencies
 web/ui/node_modules/

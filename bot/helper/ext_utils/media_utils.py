@@ -1,5 +1,6 @@
 import json
 import re
+from collections import OrderedDict
 from asyncio import (
     create_subprocess_exec,
     gather,
@@ -12,6 +13,7 @@ from fractions import Fraction
 from hashlib import md5
 from math import isfinite
 from os import path as ospath
+from os import stat
 from re import escape
 from re import search as re_search
 from shutil import which
@@ -252,21 +254,44 @@ def _get_media_quality(streams):
     return image_quality
 
 
+# One upload probes the same file 3-4 times (type, caption, duration, thumbnail).
+# Inode, size and mtime change whenever ffmpeg or metadata edits rewrite the file.
+_FFPROBE_CACHE = OrderedDict()
+_FFPROBE_CACHE_SIZE = 128
+
+
+async def _probe_format_streams(path):
+    try:
+        info = stat(path)
+        key = (path, info.st_ino, info.st_size, info.st_mtime_ns)
+    except OSError:
+        key = None
+    if key is not None and (cached := _FFPROBE_CACHE.get(key)) is not None:
+        _FFPROBE_CACHE.move_to_end(key)
+        return cached
+    result = await cmd_exec(
+        [
+            "ffprobe",
+            "-hide_banner",
+            "-loglevel",
+            "error",
+            "-print_format",
+            "json",
+            "-show_format",
+            "-show_streams",
+            path,
+        ]
+    )
+    if key is not None and result[0] and result[2] == 0:
+        _FFPROBE_CACHE[key] = result
+        while len(_FFPROBE_CACHE) > _FFPROBE_CACHE_SIZE:
+            _FFPROBE_CACHE.popitem(last=False)
+    return result
+
+
 async def get_media_info(path, extra_info=False):
     try:
-        result = await cmd_exec(
-            [
-                "ffprobe",
-                "-hide_banner",
-                "-loglevel",
-                "error",
-                "-print_format",
-                "json",
-                "-show_format",
-                "-show_streams",
-                path,
-            ]
-        )
+        result = await _probe_format_streams(path)
     except Exception as e:
         LOGGER.error(f"Get Media Info: {e}. Mostly File not found! - File: {path}")
         return (0, "", "", "") if extra_info else (0, None, None)

@@ -1,6 +1,16 @@
 import asyncio as _asyncio
 from ast import literal_eval
-from asyncio import CancelledError, Lock, Semaphore, gather, get_running_loop, sleep, wait_for
+from asyncio import (
+    CancelledError,
+    Lock,
+    Semaphore,
+    gather,
+    get_running_loop,
+    shield,
+    sleep,
+    wait_for,
+)
+from contextlib import asynccontextmanager, suppress
 from contextvars import ContextVar
 from functools import partial
 from hashlib import sha256
@@ -10,13 +20,16 @@ from os import getenv
 from sys import exception
 from time import monotonic
 
-from pyrogram import Client, enums
+import os as _os
+
+from pyrogram import Client, StopTransmission, enums
 from pyrogram import __version__ as WZGRAM_VERSION
 from pyrogram.errors import ChannelInvalid, FloodWait, PeerIdInvalid
 from pyrogram.methods.rate_limiter import AdaptiveBucket
 from pyrogram.types import ChatPrivileges
 
 from .. import LOGGER, bot_loop
+from ..helper.ext_utils.exceptions import TgLinkException
 from .config_manager import Config
 
 MAX_CONCURRENT_TRANSMISSIONS = 8
@@ -341,6 +354,17 @@ async def resilient_tg_operation(
             await sleep(delay)
 
 
+async def _call_progress(client, progress, progress_args, current, total):
+    if progress is None:
+        return
+    if iscoroutinefunction(progress):
+        await progress(current, total, *progress_args)
+    else:
+        await client.loop.run_in_executor(
+            client.executor, partial(progress, current, total, *progress_args)
+        )
+
+
 class WzgramClient(Client):
     """WZGram implementation behind Amaterasu's framework-neutral boundary."""
 
@@ -359,6 +383,18 @@ class WzgramClient(Client):
 
         # Queue before starting the deadline or reserving the SDK's shared read buffers.
         async with gate:
+            # HypertgUpload already tried Go when it set UPLOADED_FILES.
+            if uploaded is None and file_id is None and file_part == 0:
+                from ..helper.ext_utils.go_bridge import GO_TRANSFER_MIN_SIZE, go_enabled, upload_parts
+
+                if go_enabled() and isinstance(path, str) and getattr(self, "bot_token", None):
+                    with suppress(OSError):
+                        if _os.path.getsize(path) >= GO_TRANSFER_MIN_SIZE:
+                            async def go_report(current, total):
+                                await _call_progress(self, progress, progress_args, current, total)
+
+                            if (result := await upload_parts(self, path, go_report)) is not None:
+                                return result
             state = {"last_progress": monotonic(), "sessions": {}}
             acknowledged = 0
 
@@ -423,6 +459,25 @@ class WzgramClient(Client):
                         LOGGER.warning("Upload pool recovery failed: %s", reset_error)
                     error._amaterasu_upload_recovery_done = True
                 raise
+
+    async def handle_download(self, packet):
+        file_id, directory, file_name, in_memory, file_size, progress, progress_args = packet
+        if not in_memory and getattr(self, "bot_token", None):
+            from ..helper.ext_utils.go_bridge import GO_TRANSFER_MIN_SIZE, download_file, go_enabled
+
+            if go_enabled() and file_size >= GO_TRANSFER_MIN_SIZE:
+                _os.makedirs(directory, exist_ok=True)
+                final = _os.path.abspath(_os.path.join(directory, file_name).replace("\\", "/"))
+
+                async def go_report(current, total):
+                    await _call_progress(self, progress, progress_args, current, total)
+
+                try:
+                    if (path := await download_file(self, file_id, file_size, final, go_report)) is not None:
+                        return path
+                except StopTransmission:
+                    return None
+        return await super().handle_download(packet)
 
     async def invoke(self, query, *args, **kwargs):
         query_name = _query_name(query)
@@ -1387,6 +1442,7 @@ class TgClient:
                     *(client.stop() for client in unique_clients),
                     return_exceptions=True,
                 )
+            await UserSessionPool.stop_all()
             LOGGER.info("All Client(s) stopped")
 
     @classmethod
@@ -1411,4 +1467,170 @@ class TgClient:
             await gather(
                 *(client.restart() for client in unique_clients)
             )
+            await UserSessionPool.stop_all()
             LOGGER.info("All Client(s) restarted")
+
+
+class SessionLease:
+    __slots__ = ("client", "refs", "touched", "closing")
+
+    def __init__(self, client):
+        self.client = client
+        self.refs = 0
+        self.touched = monotonic()
+        self.closing = False
+
+
+class UserSessionPool:
+    _lock = Lock()
+    _leases = {}
+    _starting = {}
+
+    @staticmethod
+    def _fail_and_consume(waiter, err):
+        waiter.set_exception(err)
+        waiter.exception()
+
+    @classmethod
+    def idle_limit(cls):
+        return Config.USER_SESSION_IDLE or 600
+
+    @classmethod
+    def max_clients(cls):
+        return Config.USER_SESSION_MAX_CLIENTS or 8
+
+    @classmethod
+    def active(cls):
+        return len(cls._leases)
+
+    @classmethod
+    async def _build(cls, user_id, session_string):
+        client = TgClient.AmaterasutgClient(
+            f"AM-USess{user_id}",
+            session_string=session_string,
+            no_updates=True,
+            sleep_threshold=60,
+        )
+        try:
+            await client.start()
+        except BaseException:
+            with suppress(Exception):
+                await client.stop()
+            raise
+        return client
+
+    @staticmethod
+    async def _stop_lease(lease):
+        with suppress(Exception):
+            await lease.client.stop()
+
+    @classmethod
+    async def _make_room(cls):
+        while len(cls._leases) >= cls.max_clients():
+            idle = [
+                (lease.touched, uid)
+                for uid, lease in cls._leases.items()
+                if lease.refs == 0
+            ]
+            if not idle:
+                raise TgLinkException(
+                    "Too many user sessions are active, try again shortly"
+                )
+            idle.sort()
+            await cls._stop_lease(cls._leases.pop(idle[0][1]))
+
+    @classmethod
+    async def acquire(cls, user_id, session_cb):
+        while True:
+            async with cls._lock:
+                lease = cls._leases.get(user_id)
+                if lease is not None and not lease.closing:
+                    lease.refs += 1
+                    lease.touched = monotonic()
+                    return lease
+                pending = cls._starting.get(user_id)
+                mine = pending is None
+                if mine:
+                    pending = cls._starting[user_id] = (
+                        get_running_loop().create_future()
+                    )
+            if not mine:
+                await shield(pending)
+                continue
+            try:
+                async with cls._lock:
+                    await cls._make_room()
+                client = await cls._build(user_id, await session_cb())
+                async with cls._lock:
+                    lease = SessionLease(client)
+                    lease.refs = 1
+                    cls._leases[user_id] = lease
+            except BaseException as err:
+                cls._fail_and_consume(pending, err)
+                async with cls._lock:
+                    cls._starting.pop(user_id, None)
+                raise
+            pending.set_result(True)
+            async with cls._lock:
+                cls._starting.pop(user_id, None)
+            return lease
+
+    @classmethod
+    async def release(cls, user_id, lease):
+        async with cls._lock:
+            lease.refs = max(0, lease.refs - 1)
+            lease.touched = monotonic()
+            retired = cls._leases.get(user_id) is not lease
+            done = lease.refs == 0 and (retired or lease.closing)
+            if done and not retired:
+                cls._leases.pop(user_id, None)
+        if done:
+            await cls._stop_lease(lease)
+
+    @classmethod
+    @asynccontextmanager
+    async def borrow(cls, user_id, session_cb):
+        lease = await cls.acquire(user_id, session_cb)
+        try:
+            yield lease.client
+        finally:
+            await cls.release(user_id, lease)
+
+    @classmethod
+    async def drop(cls, user_id, force=False):
+        async with cls._lock:
+            lease = cls._leases.get(user_id)
+            if lease is None:
+                return False
+            lease.closing = True
+            now = force or lease.refs == 0
+            if now:
+                cls._leases.pop(user_id, None)
+        if now:
+            await cls._stop_lease(lease)
+        return True
+
+    @classmethod
+    async def reap_idle(cls):
+        cutoff = monotonic() - cls.idle_limit()
+        async with cls._lock:
+            stale = [
+                uid
+                for uid, lease in cls._leases.items()
+                if lease.refs == 0 and lease.touched <= cutoff
+            ]
+            leases = [cls._leases.pop(uid) for uid in stale]
+        for lease in leases:
+            await cls._stop_lease(lease)
+        return len(leases)
+
+    @classmethod
+    async def stop_all(cls):
+        async with cls._lock:
+            leases = list(cls._leases.values())
+            cls._leases = {}
+        if leases:
+            await gather(
+                *[lease.client.stop() for lease in leases], return_exceptions=True
+            )
+        return len(leases)

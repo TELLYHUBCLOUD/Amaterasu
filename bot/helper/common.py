@@ -18,6 +18,7 @@ from pyrogram.types import Message
 from .. import (
     DOWNLOAD_DIR,
     LOGGER,
+    blacklisted_keywords,
     cores,
     excluded_extensions,
     intervals,
@@ -40,6 +41,7 @@ from .ext_utils.bot_utils import (
     sync_to_async,
 )
 from .ext_utils.bulk_links import extract_bulk_links
+from .ext_utils.filter_utils import MessageFilter
 from .ext_utils.files_utils import (
     SevenZ,
     get_base_name,
@@ -75,6 +77,7 @@ from .ext_utils.telegram_destinations import (
     format_leech_dump_destination,
     normalize_named_leech_dumps,
     parse_leech_dump_destinations,
+    resolve_clone_destinations,
     select_named_leech_dumps,
 )
 from .mirror_leech_utils.gdrive_utils.list import GoogleDriveList
@@ -128,6 +131,9 @@ MERGE_VIDEO_EXTENSIONS = {
 }
 
 
+MAX_EXTRACT_PASSES = 3
+
+
 class TaskConfig:
     def __init__(self):
         # Telegram message ids are only unique inside one chat.  Using the
@@ -136,6 +142,9 @@ class TaskConfig:
         # task_dict entry.
         self.message_id = self.message.id
         self.mid = f"{self.message.chat.id}_{self.message_id}"
+        if task_id := getattr(self.message, "task_id", None):
+            # Auto-leech starts several tasks from one message; keep them apart.
+            self.mid = f"{self.message.chat.id}_{task_id}"
         self.user = self.message.from_user or self.message.sender_chat
         self.user_id = self.user.id
         self.user_dict = user_data.get(self.user_id, {})
@@ -191,8 +200,12 @@ class TaskConfig:
         self.is_terabox = False
         self.is_terabox_account = False
         self.is_nzb = False
+        self.is_seedr = False
+        self.is_alldebrid = False
+        self._alldebrid_magnet_id = 0
         self.is_jd = False
         self.is_clone = False
+        self.is_tg_clone = False
         self.is_uphoster = False
         self.is_gdrive = False
         self.is_rclone = False
@@ -206,6 +219,7 @@ class TaskConfig:
         self.join = False
         self.private_link = False
         self.stop_duplicate = False
+        self.skip_stop_duplicate = False
         self.sample_video = False
         self.convert_audio = False
         self.convert_video = False
@@ -234,6 +248,15 @@ class TaskConfig:
         self.subproc = None
         self.thumb = None
         self.excluded_extensions = []
+        self.blacklisted_keywords = []
+        self.clone_dests = []
+        self.clone_content_type = ""
+        self.clone_excluded = ""
+        self.clone_regex = {}
+        self.clone_filter = None
+        self.clone_forward = False
+        self.clone_source = None
+        self.clone_stats = {}
         self.files_to_proceed = []
         self.is_super_chat = self.message.chat.type in [
             ChatType.SUPERGROUP,
@@ -241,7 +264,15 @@ class TaskConfig:
             ChatType.FORUM,
         ]
         self.source_url = None
-        self.bot_pm = Config.BOT_PM or self.user_dict.get("BOT_PM")
+        self.bot_pm = (
+            self.user_dict["BOT_PM"] if "BOT_PM" in self.user_dict else Config.BOT_PM
+        )
+        self.private_output = (
+            self.user_dict["PRIVATE_OUTPUT"]
+            if "PRIVATE_OUTPUT" in self.user_dict
+            else Config.PRIVATE_OUTPUT
+        )
+        self.only_leech_dump = self.user_dict.get("ONLY_LEECH_DUMP", False)
         self.pm_msg = None
         self.processing_msg = None
         self._tbx_web = False
@@ -252,6 +283,16 @@ class TaskConfig:
         self.terabox_cookie_error = ""
         self.file_details = {}
         self.mode = tuple()
+        self.media_split = True
+        self.media_id = ""
+        self.custom_name = ""
+        self.smart_autorename = (
+            self.user_dict["SMART_AUTORENAME"]
+            if "SMART_AUTORENAME" in self.user_dict
+            else getattr(Config, "SMART_AUTORENAME", False)
+        )
+        if getattr(self, "skip_smart_autorename", False):
+            self.smart_autorename = False
 
     @staticmethod
     def _merge_value_label(value, position):
@@ -475,7 +516,7 @@ class TaskConfig:
             is_terabox_link(self.link) if self.source_url else False
         )
 
-        in_mode = f"#{'TeraBox' if self.is_terabox else 'Mega' if self.is_mega else 'qBit' if self.is_qbit else 'SABnzbd' if self.is_nzb else 'JDown' if self.is_jd else 'RCloneDL' if self.is_rclone else 'ytdlp' if self.is_ytdlp else 'GDrive' if (self.is_clone or self.is_gdrive) else 'Aria2' if (self.source_url and self.source_url != self.message.link) else 'TgMedia'}"
+        in_mode = f"#{'Seedr' if self.is_seedr else 'TeraBox' if self.is_terabox else 'Mega' if self.is_mega else 'qBit' if self.is_qbit else 'SABnzbd' if self.is_nzb else 'JDown' if self.is_jd else 'RCloneDL' if self.is_rclone else 'ytdlp' if self.is_ytdlp else 'TgMedia' if self.is_tg_clone else 'GDrive' if (self.is_clone or self.is_gdrive) else 'Aria2' if (self.source_url and self.source_url != self.message.link) else 'TgMedia'}"
 
         self.mode = (in_mode, out_mode)
 
@@ -612,6 +653,41 @@ class TaskConfig:
             chat_id = chat.id
         self.cmd_up_dest = format_leech_dump_destination((chat_id, topic_id))
 
+    async def _set_clone_options(self):
+        picked = (
+            self.clone_content_type
+            or self.user_dict.get("CLONE_CONTENT_TYPE")
+            or Config.CLONE_CONTENT_TYPE
+        )
+        exts = (
+            self.clone_excluded
+            or self.user_dict.get("CLONE_EXCLUDED_EXTENSIONS")
+            or Config.CLONE_EXCLUDED_EXTENSIONS
+        )
+        saved = self.user_dict.get("CLONE_FILTERS") or Config.CLONE_FILTERS or {}
+        patterns = {
+            key: self.clone_regex.get(key) or saved.get(key)
+            for key in ("mn", "xn", "mc", "xc")
+        }
+        self.clone_filter = MessageFilter(picked, exts, patterns)
+        self.clone_dests = self.resolve_clone_dests()
+
+    def resolve_clone_dests(self):
+        dumps = normalize_named_leech_dumps(
+            self.user_dict.get("LEECH_DUMP")
+            if "LEECH_DUMP" in self.user_dict
+            else self.user_dict.get("LDUMP"),
+            self.user_dict.get("LEECH_DUMP_CHAT"),
+            self.user_id,
+        )
+        return resolve_clone_destinations(
+            self.user_dump_selection,
+            dumps,
+            self.user_dict.get("CLONE_DUMP_CHATS"),
+            Config.LEECH_DUMP_CHAT,
+            self.user_id,
+        )
+
     async def before_start(self, *, auto_drive_category=False):
         await self._prepare_leech_dumps()
         self.name_swap = (
@@ -628,6 +704,12 @@ class TaskConfig:
             excluded_extensions
             if "EXCLUDED_EXTENSIONS" not in self.user_dict
             else ["aria2", "!qB"]
+        )
+        if getattr(self, "is_tg_clone", False):
+            await self._set_clone_options()
+            return
+        self.blacklisted_keywords = self.user_dict.get("BLACKLISTED_KEYWORDS") or (
+            blacklisted_keywords if "BLACKLISTED_KEYWORDS" not in self.user_dict else []
         )
         if not self.rc_flags:
             if self.user_dict.get("RCLONE_FLAGS"):
@@ -771,6 +853,8 @@ class TaskConfig:
                 or "STOP_DUPLICATE" not in self.user_dict
                 and Config.STOP_DUPLICATE
             )
+            if getattr(self, "skip_stop_duplicate", False):
+                self.stop_duplicate = False
             if not gc_used:
                 configured_upload = (
                     self.user_dict.get("DEFAULT_UPLOAD", "") or Config.DEFAULT_UPLOAD
@@ -953,6 +1037,9 @@ class TaskConfig:
 
             requested_transmission_mode = self.transmission_mode
             self.up_dest = Config.LEECH_DUMP_CHAT
+            if getattr(self, "only_leech_dump", False) and self.selected_dumps:
+                # Upload straight into the first selected dump; the rest still get copies.
+                _name, self.up_dest, self.chat_thread_id = self.selected_dumps[0]
             if self.up_dest:
                 if not isinstance(self.up_dest, int):
                     if "|" in str(self.up_dest):
@@ -1071,6 +1158,11 @@ class TaskConfig:
                 self.user_dict.get("EQUAL_SPLITS")
                 or Config.EQUAL_SPLITS
                 and "EQUAL_SPLITS" not in self.user_dict
+            )
+            self.media_split = (
+                self.user_dict.get("MEDIA_SPLIT")
+                if "MEDIA_SPLIT" in self.user_dict
+                else getattr(Config, "MEDIA_SPLIT", True)
             )
             self.max_split_size = (
                 TgClient.MAX_SPLIT_SIZE if self.transmission_mode in ("user", "both") else 2097152000
@@ -1486,44 +1578,73 @@ class TaskConfig:
             task_dict[self.mid] = SevenZStatus(self, sevenz, gid, "Extract")
         t_path = dl_path
         extraction_failed = False
-        for dirpath, _, files in await sync_to_async(
-            walk, self.up_dir or self.dir, topdown=False
-        ):
-            code = 0
-            directory_processed = False
-            directory_failed = False
-            for file_ in files:
-                if self.is_cancelled:
-                    return False
-                if (
-                    is_first_archive_split(file_)
-                    or is_archive(file_)
-                    and not file_.strip().lower().endswith(".rar")
-                ):
-                    directory_processed = True
-                    self.proceed_count += 1
-                    f_path = ospath.join(dirpath, file_)
-                    t_path = get_base_name(f_path) if self.is_file else dirpath
-                    if not self.is_file:
-                        self.subname = file_
-                    code = await sevenz.extract(f_path, t_path, pswd)
-                    if code != 0:
-                        directory_failed = True
-                        extraction_failed = True
-            if self.is_cancelled:
-                return code
-            if directory_processed and not directory_failed:
+        # Nested archives (zip in rar) are extracted by later passes. Each
+        # archive path is tried once and passes are capped, so a failing or
+        # self-containing archive cannot loop forever.
+        attempted = set()
+        failed_dirs = set()
+        for pass_count in range(1, MAX_EXTRACT_PASSES + 1):
+            found = False
+            for dirpath, _, files in await sync_to_async(
+                walk, self.up_dir or self.dir, topdown=False
+            ):
+                code = 0
+                directory_processed = False
+                directory_failed = False
                 for file_ in files:
-                    if is_archive_split(file_) or is_archive(file_):
-                        del_path = ospath.join(dirpath, file_)
-                        try:
-                            await remove(del_path)
-                        except Exception as error:
-                            self.is_cancelled = True
-                            await self.on_download_error(
-                                f"Could not remove extracted archive {file_}: {error}"
-                            )
-                            return dl_path
+                    if self.is_cancelled:
+                        return False
+                    if (
+                        is_first_archive_split(file_)
+                        or is_archive(file_)
+                        and not file_.strip().lower().endswith(".rar")
+                    ):
+                        f_path = ospath.join(dirpath, file_)
+                        if f_path in attempted:
+                            continue
+                        attempted.add(f_path)
+                        found = True
+                        directory_processed = True
+                        self.proceed_count += 1
+                        if self.is_file and pass_count == 1:
+                            dest_path = t_path = get_base_name(f_path)
+                        else:
+                            dest_path = dirpath
+                        if not self.is_file:
+                            self.subname = file_
+                        code = await sevenz.extract(f_path, dest_path, pswd)
+                        if code != 0:
+                            directory_failed = True
+                            failed_dirs.add(dirpath)
+                            if pass_count == 1:
+                                extraction_failed = True
+                            else:
+                                # The outer archive is already gone; keep
+                                # the nested one and upload it as-is.
+                                LOGGER.warning(
+                                    "Nested archive extraction failed, keeping: %s",
+                                    f_path,
+                                )
+                if self.is_cancelled:
+                    return code
+                if (
+                    directory_processed
+                    and not directory_failed
+                    and dirpath not in failed_dirs
+                ):
+                    for file_ in files:
+                        if is_archive_split(file_) or is_archive(file_):
+                            del_path = ospath.join(dirpath, file_)
+                            try:
+                                await remove(del_path)
+                            except Exception as error:
+                                self.is_cancelled = True
+                                await self.on_download_error(
+                                    f"Could not remove extracted archive {file_}: {error}"
+                                )
+                                return dl_path
+            if not found:
+                break
         if extraction_failed:
             await send_message(
                 self.message,
@@ -2245,7 +2366,11 @@ class TaskConfig:
                     split_size = (f_size // parts) + (f_size % parts)
                 else:
                     split_size = self.split_size
-                if not self.as_doc and (await get_document_type(f_path))[0]:
+                if (
+                    not self.as_doc
+                    and getattr(self, "media_split", True)
+                    and (await get_document_type(f_path))[0]
+                ):
                     self.progress = True
                     res = await ffmpeg.split(f_path, file_, parts, split_size)
                     if not res and not self.is_cancelled:

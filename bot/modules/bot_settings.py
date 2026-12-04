@@ -41,6 +41,7 @@ from .. import (
     task_dict,
     shortener_dict,
     excluded_extensions,
+    blacklisted_keywords,
     auth_chats,
     sudo_users,
     var_list,
@@ -205,6 +206,9 @@ DEFAULT_VALUES = {
     "STATUS_UPDATE_INTERVAL": 15,
     "PROGRESS_BAR": "█:░",
     "SEARCH_LIMIT": 0,
+    "JACKETT_SEARCH_LIMIT": 10,
+    "JACKETT_SERIES_COOLDOWN": 180,
+    "RCLONE_USE_REMOTE_PREFIX": True,
     "UPSTREAM_BRANCH": "main",
     "AUTO_UPDATE": False,
     "DIRECT_PARALLELISM": 4,
@@ -250,6 +254,7 @@ DEFAULT_DESP = {
     "FILETOLINK_PREFETCH_CHUNKS": "Shared-load look-ahead chunks per FileToLink transfer. An idle transfer can use the full GETFILE_CONCURRENCY budget; concurrent transfers are reduced to a fair share. Default: 4.",
     "BOT_MAX_TASKS": "Max tasks (including queued) the bot runs in parallel. 0 = unlimited.",
     "BOT_PM": "Send files/links to bot owner PM. Default: False.",
+    "PRIVATE_OUTPUT": "Send completed files and links exclusively to user Bot PM while showing status in group. Default: False.",
     "CMD_SUFFIX": "Text appended to all bot commands. Useful for running multiple bot instances.",
     "COLORED_BTNS": "Use colored inline buttons. Default: True.",
     "CLOUDFLARE_TUNNEL_ENABLED": "Start Cloudflare Tunnel from Amaterasu. If token is empty, a temporary quick tunnel is used.",
@@ -262,6 +267,8 @@ DEFAULT_DESP = {
     "DEFAULT_UPLOAD": "Default upload destination: gd (Google Drive), rc (rclone), or mega.",
     "DELETE_LINKS": "Auto-delete source links/messages on task start. Default: False.",
     "DEBRID_LINK_API": "Debrid-link.com API key for premium hoster support.",
+    "ALLDEBRID_API_KEY": "AllDebrid API key, used by the -ad flag to unlock links/magnets. Falls back to DEBRID_LINK_API when it is set as ad:KEY.",
+    "ALLDEBRID_NO_SEED_TIMEOUT": "Seconds a -ad magnet may stall with no seeders before aborting. 0 = no limit. Default: 180.",
     "DISABLE_TORRENTS": "Disable all torrent downloads. Default: False.",
     "DISABLE_LEECH": "Disable all leech (download to Telegram) tasks. Default: False.",
     "DISABLE_MIRROR": "Disable all mirror (upload to cloud) tasks. Default: False.",
@@ -275,8 +282,20 @@ DEFAULT_DESP = {
     "DISABLE_RSS": "Disable RSS feed monitoring. Saves CPU cycles. Default: False.",
     "DISABLE_SEARCH": "Disable torrent search plugins. Saves network I/O. Default: False.",
     "DISABLE_YTDLP": "Disable YouTube/YT-DLP downloads. Default: False.",
+    "DISABLE_SEEDR": "Disable Seedr downloads (-seedr, /seedrlink, /seedrclean). Default: False.",
+    "DISABLE_STREAM": "Disable FileToLink link generation (/link, auto links, channel links). Default: False.",
+    "DISABLE_PLUGINS": "Disable the plugin system. Unloads every plugin and stops loading them at boot. Default: False.",
+    "PLUGIN_INDEXES": "Extra plugin index URLs on top of the official one. Each must be a JSON file holding a plugins list.",
+    "KUMA_URL": "Optional Uptime Kuma push monitor URL. When set, the bot pings it every 60 seconds.",
+    "MEM_BUDGET": "Memory ceiling for transfer buffers in MB. 0 = auto (15% of the container limit).",
+    "MEM_DEEP_STATS": "Add object counts to /memory. Costs a full GC scan per call. Default: False.",
     "EQUAL_SPLITS": "Split oversized files into equal parts. Default: False.",
+    "MEDIA_SPLIT": "Use FFmpeg for video splitting (.part001.mkv). False uses binary chunks (.mkv.001). Default: True.",
+    "SMART_AUTORENAME": "Automatically generate standardized movie/TV filenames from media and canonical metadata. Default: False.",
+    "AUTO_THUMBNAIL": "Fetch a poster from TMDb as thumbnail when no other thumbnail exists. Default: False.",
+    "TMDB_ACCESS_TOKEN": "TMDb API key (v3) or Read Access Token (v4), used by AUTO_THUMBNAIL and SMART_AUTORENAME.",
     "EXCLUDED_EXTENSIONS": "File extensions to exclude from upload/clone. Space-separated.",
+    "BLACKLISTED_KEYWORDS": "Keywords to blacklist/block (e.g. hdcam camrip predvd). Space-separated.",
     "FFMPEG_CMDS": "Custom FFmpeg command presets. Dict format.",
     "FILELION_API": "FileLion.cc API key for direct download support.",
     "MEDIA_STORE": "Store media metadata for re-upload. Default: True.",
@@ -315,9 +334,14 @@ DEFAULT_DESP = {
     "TERABOX_ENABLED": "Enable native TeraBox share and account downloads.",
     "TERABOX_LIMIT": "TeraBox download size limit in GB. 0 = unlimited.",
     "TORRENT_LIMIT": "Torrent download size limit in GB. 0 = unlimited.",
+    "SEEDR_LIMIT": "Seedr download size limit in GB. 0 = unlimited.",
     "GD_DL_LIMIT": "Google Drive download size limit in GB. 0 = unlimited.",
     "RC_DL_LIMIT": "Rclone download size limit in GB. 0 = unlimited.",
     "CLONE_LIMIT": "Google Drive clone size limit in GB. 0 = unlimited.",
+    "CLONE_TG_LIMIT": "Maximum messages one Telegram clone (/clone t.me link) may copy. Default: 10000, 0 = unlimited.",
+    "CLONE_CONTENT_TYPE": "Default content kept by Telegram clone: doc, med or all. Default: all.",
+    "CLONE_EXCLUDED_EXTENSIONS": "Extensions skipped by Telegram clone only, independent of EXCLUDED_EXTENSIONS. Space-separated.",
+    "CLONE_FILTERS": "Default Telegram clone regex filters. Dict with keys mn, xn, mc, xc. Example: {'mn': '1080p', 'xc': 'sample'}.",
     "JD_LIMIT": "JDownloader download size limit in GB. 0 = unlimited.",
     "NZB_LIMIT": "Usenet download size limit in GB. 0 = unlimited.",
     "YTDLP_LIMIT": "yt-dlp download size limit in GB. 0 = unlimited.",
@@ -327,6 +351,9 @@ DEFAULT_DESP = {
     "ARCHIVE_LIMIT": "Archive (zip) size limit in GB. 0 = unlimited.",
     "STORAGE_LIMIT": "Minimum free storage to maintain in GB. Downloads cancelled if exceeded.",
     "LEECH_DUMP_CHAT": "Chat ID to dump all leeched files. Leave empty to disable.",
+    "AUTO_LEECH": "Automatically leech direct media file links posted in allowed chats. Default: False.",
+    "AUTO_LEECH_CHATS": "Space-separated Chat/User IDs where Auto Leech is active. Empty = all authorized chats.",
+    "AUTO_LEECH_MAX_LINKS": "Maximum direct media links to auto-leech per message. Default: 10 (0 = unlimited).",
     "USE_LEECH_DUMP_AS_BIN_CHANNEL": "Use LEECH_DUMP_CHAT as FileToLink storage. Falls back to BIN_CHANNEL when the dump chat is empty. Default: False.",
     "LINKS_LOG_ID": "Chat ID for link logging.",
     "MIRROR_LOG_ID": "Chat ID(s) for mirror logs. Space-separated for multiple.",
@@ -334,7 +361,8 @@ DEFAULT_DESP = {
     "LEECH_CAPTION": (
         "Custom caption for leeched files. Supports HTML and variables such as "
         "{filename}, {size}, {duration}, {quality}, {languages}, {subtitles}, "
-        "{md5_hash}, {mime_type}, {prefilename}, and {precaption}."
+        "{md5_hash}, {mime_type}, {prefilename}, {precaption}, {smartcaption}, "
+        "{orig_filename}, {show_name}, {season}, {episode}, {year} and {imdb_url}."
     ),
     "LEECH_SUFFIX": "Suffix added to leeched file names.",
     "LEECH_FONT": "Font style for captions: b, i, u, s, code, spoiler.",
@@ -357,6 +385,9 @@ DEFAULT_DESP = {
     "RCLONE_FLAGS": "Rclone flags. Format: key:value|key|key:value.",
     "RCLONE_PATH": "Default rclone remote path for uploads.",
     "RCLONE_SERVE_URL": "Public URL for rclone serve. Format: http://ip.",
+    "RCLONE_USE_REMOTE_PREFIX": "Add the remote name to rclone serve links (URL/remote/path). Default: True.",
+    "RCLONE_REMOTE": "Remote indexed by /list (Rclone), /latest, /rclstorage and /rcldelete. Format: remote: or remote:path/.",
+    "REMOTE_BASE_PATH": "Base folder of RCLONE_REMOTE that rclone serve links start from.",
     "SHOW_CLOUD_LINK": "Show cloud link button on leeched files. Default: True.",
     "RCLONE_SERVE_USER": "Username for rclone serve authentication.",
     "RCLONE_SERVE_PASS": "Password for rclone serve authentication.",
@@ -367,11 +398,16 @@ DEFAULT_DESP = {
     "SEARCH_API_LINK": "Search API app URL for multi-search.",
     "SEARCH_LIMIT": "Max search results per site. 0 = default API limit.",
     "SEARCH_PLUGINS": "qBittorrent search plugin URLs. List format.",
+    "JACKETT_URL": "Jackett/Prowlarr URL or full Torznab endpoint for /search. Empty = qBittorrent plugins.",
+    "JACKETT_API_KEY": "Jackett/Prowlarr API key.",
+    "JACKETT_SEARCH_LIMIT": "Max Jackett results per search. Default: 10.",
+    "JACKETT_SERIES_COOLDOWN": "Seconds to wait between seasons when queueing all seasons. Default: 180.",
     "SET_COMMANDS": "Auto-set bot commands on start. Default: True.",
     "PROGRESS_BAR": "Progress bar symbols. Use FILLED:EMPTY format, e.g. █:░ or 🟩:⬛.",
     "STATUS_LIMIT": "Number of status messages to show. Default: 10.",
     "STATUS_UPDATE_INTERVAL": "Status message refresh interval in seconds. Default: 15.",
-    "STOP_DUPLICATE": "Stop if file/folder exists in GDrive. Default: False.",
+    "STOP_DUPLICATE": "Stop if file/folder already exists in GDrive/Rclone destination. Default: False.",
+    "STOP_DUPLICATE_MIN_SIZE": "Minimum size in MB to enforce stop duplicate check (e.g. 100 to skip files < 100MB). 0 = check all sizes. Default: 0.",
     "STREAMWISH_API": "StreamWish API key for uploads.",
     "SUDO_USERS": "User IDs with sudo access. Space-separated.",
     "TELEGRAM_API": "Telegram API ID from my.telegram.org.",
@@ -381,6 +417,10 @@ DEFAULT_DESP = {
     "VERIFY_TIMEOUT": "Verification timeout in seconds. 0 = disabled.",
     "LOGIN_PASS": "Password to skip token system. Leave empty to disable.",
     "TORRENT_TIMEOUT": "Dead torrent timeout in seconds. 0 = disabled.",
+    "STAGED_TORRENT_STORAGE_PERCENT": "Percentage of current free storage usable by staged torrents. Range: 1-100. Default: 50.",
+    "SEEDR_EMAIL": "Seedr account email for magnet mirroring.",
+    "SEEDR_PASSWORD": "Seedr account password.",
+    "SEEDR_DELETE_FOLDER": "Delete folder from Seedr after downloading locally. Default: False.",
     "TIMEZONE": "Timezone for messages and the daily 06:00 auto restart. Default: Asia/Dhaka.",
     "USER_MAX_TASKS": "Max concurrent tasks per user. 0 = unlimited.",
     "USER_TIME_INTERVAL": "Cooldown between tasks per user in seconds. 0 = disabled.",
@@ -391,6 +431,9 @@ DEFAULT_DESP = {
     "UPDATE_PKGS": "Update pip packages on restart. Default: False.",
     "USENET_SERVERS": "Usenet server configurations. List of dicts.",
     "USER_SESSION_STRING": "Pyrogram session string for user account tasks.",
+    "USER_SESSION_KEY_TTL": "Seconds a per-user session stays unlocked after its passphrase is entered. Default: 43200 (12h).",
+    "USER_SESSION_IDLE": "Seconds an idle per-user session client stays connected before it is stopped. Default: 600.",
+    "USER_SESSION_MAX_CLIENTS": "Max per-user session clients running at once. Default: 8.",
     "TRANSMISSION_MODE": "Transmission mode: bot, user, or both. Default: both.",
     "USE_SERVICE_ACCOUNTS": "Use Google Service Accounts. Default: False.",
     "WEB_ACCESS_PASSWORD": "Secret for deriving proxy passwords. Set once, use derived passwords in browser. Empty = auto-generated.",
@@ -411,6 +454,8 @@ PROTECTED_VARS = {
     "CLOUDFLARE_TUNNEL_TOKEN",
     "DATABASE_URL",
     "DEBRID_LINK_API",
+    "ALLDEBRID_API_KEY",
+    "SEEDR_PASSWORD",
     "DEVUPLOADS_KEY",
     "FILELION_API",
     "GOFILE_API",
@@ -420,6 +465,7 @@ PROTECTED_VARS = {
     "HELPER_USER_PROXIES",
     "HYDRA_API_KEY",
     "INSTADL_API",
+    "JACKETT_API_KEY",
     "JD_PASS",
     "JIODRIVE_TOKEN",
     "LOGIN_PASS",
@@ -431,6 +477,7 @@ PROTECTED_VARS = {
     "RCLONE_SERVE_PASS",
     "STREAMWISH_API",
     "SUDO_USERS",
+    "TMDB_ACCESS_TOKEN",
     "TELEGRAM_API",
     "TELEGRAM_HASH",
     "TG_PROXY",
@@ -443,7 +490,7 @@ RESTART_VARS = {
     "CMD_SUFFIX", "OWNER_ID", "USER_SESSION_STRING", "TELEGRAM_HASH", "TELEGRAM_API", "BOT_TOKEN",
     "TG_PROXY", "AUTHORIZED_CHATS", "DATABASE_URL", "AUTO_PROVISION_STREAM_BOTS",
     "AUTO_UPDATE", "DISABLE_TORRENTS", "HELPER_TOKENS", "HELPER_STRINGS",
-    "HELPER_BOT_PROXIES", "HELPER_USER_PROXIES"
+    "HELPER_BOT_PROXIES", "HELPER_USER_PROXIES", "KUMA_URL"
 }
 
 HIDDEN_VARS = {"PORT"}
@@ -473,6 +520,7 @@ CONFIG_CATEGORIES = {
             "SET_COMMANDS",
             "NAME",
             "BOT_PM",
+            "PRIVATE_OUTPUT",
         ),
     ),
     "telegram": (
@@ -482,6 +530,9 @@ CONFIG_CATEGORIES = {
             "TELEGRAM_API",
             "TELEGRAM_HASH",
             "USER_SESSION_STRING",
+            "USER_SESSION_KEY_TTL",
+            "USER_SESSION_IDLE",
+            "USER_SESSION_MAX_CLIENTS",
             "TG_PROXY",
             "HELPER_TOKENS",
             "HELPER_STRINGS",
@@ -492,6 +543,9 @@ CONFIG_CATEGORIES = {
             "CHANNEL",
             "LINKS_LOG_ID",
             "MIRROR_LOG_ID",
+            "CLONE_CONTENT_TYPE",
+            "CLONE_EXCLUDED_EXTENSIONS",
+            "CLONE_FILTERS",
         ),
     ),
     "filetolink": (
@@ -529,8 +583,15 @@ CONFIG_CATEGORIES = {
             "DEFAULT_UPLOAD",
             "AS_DOCUMENT",
             "EQUAL_SPLITS",
+            "MEDIA_SPLIT",
+            "SMART_AUTORENAME",
+            "AUTO_THUMBNAIL",
             "EXCLUDED_EXTENSIONS",
+            "BLACKLISTED_KEYWORDS",
             "LEECH_DUMP_CHAT",
+            "AUTO_LEECH",
+            "AUTO_LEECH_CHATS",
+            "AUTO_LEECH_MAX_LINKS",
             "LEECH_PREFIX",
             "LEECH_SUFFIX",
             "LEECH_FONT",
@@ -560,9 +621,11 @@ CONFIG_CATEGORIES = {
             "MEGA_LIMIT",
             "TERABOX_LIMIT",
             "TORRENT_LIMIT",
+            "SEEDR_LIMIT",
             "GD_DL_LIMIT",
             "RC_DL_LIMIT",
             "CLONE_LIMIT",
+            "CLONE_TG_LIMIT",
             "JD_LIMIT",
             "NZB_LIMIT",
             "YTDLP_LIMIT",
@@ -592,12 +655,16 @@ CONFIG_CATEGORIES = {
             "INDEX_URL",
             "IS_TEAM_DRIVE",
             "STOP_DUPLICATE",
+            "STOP_DUPLICATE_MIN_SIZE",
             "USE_SERVICE_ACCOUNTS",
             "DRIVE_CATEGORY_MODE",
             "DRIVE_CATEGORY_SA",
             "RCLONE_PATH",
             "RCLONE_FLAGS",
             "RCLONE_SERVE_URL",
+            "RCLONE_USE_REMOTE_PREFIX",
+            "RCLONE_REMOTE",
+            "REMOTE_BASE_PATH",
             "RCLONE_SERVE_PORT",
             "RCLONE_SERVE_USER",
             "RCLONE_SERVE_PASS",
@@ -613,6 +680,10 @@ CONFIG_CATEGORIES = {
         "Torrent, Mega, TeraBox, JDownloader, Usenet, and search configuration.",
         (
             "TORRENT_TIMEOUT",
+            "STAGED_TORRENT_STORAGE_PERCENT",
+            "SEEDR_EMAIL",
+            "SEEDR_PASSWORD",
+            "SEEDR_DELETE_FOLDER",
             "TERABOX_ENABLED",
             "MEGA_EMAIL",
             "MEGA_PASSWORD",
@@ -622,6 +693,10 @@ CONFIG_CATEGORIES = {
             "SEARCH_API_LINK",
             "SEARCH_LIMIT",
             "SEARCH_PLUGINS",
+            "JACKETT_URL",
+            "JACKETT_API_KEY",
+            "JACKETT_SEARCH_LIMIT",
+            "JACKETT_SERIES_COOLDOWN",
             "SKIP_SABNZBD_INI_CHECK",
         ),
     ),
@@ -701,6 +776,8 @@ CONFIG_CATEGORIES = {
         "External download, upload, search, and protected-link services.",
         (
             "DEBRID_LINK_API",
+            "ALLDEBRID_API_KEY",
+            "ALLDEBRID_NO_SEED_TIMEOUT",
             "FILELION_API",
             "GOFILE_API",
             "GOFILE_FOLDER_ID",
@@ -714,6 +791,7 @@ CONFIG_CATEGORIES = {
             "VIKINGFILE_FOLDER",
             "INSTADL_API",
             "JIODRIVE_TOKEN",
+            "TMDB_ACCESS_TOKEN",
             "HYDRA_IP",
             "HYDRA_API_KEY",
             "STREAMWISH_API",
@@ -738,6 +816,10 @@ CONFIG_CATEGORIES = {
             "SLEEP_THRESHOLD",
             "WORKERS",
             "PING_INTERVAL",
+            "KUMA_URL",
+            "MEM_BUDGET",
+            "MEM_DEEP_STATS",
+            "PLUGIN_INDEXES",
         ),
     ),
     "advanced": (
@@ -798,6 +880,9 @@ ONOFF_VARS = [
     "DISABLE_RSS",
     "DISABLE_SEARCH",
     "DISABLE_YTDLP",
+    "DISABLE_SEEDR",
+    "DISABLE_STREAM",
+    "DISABLE_PLUGINS",
 ]
 
 
@@ -1218,6 +1303,15 @@ async def edit_variable(_, message, pre_message, key):
                 )
     elif key == "STATUS_LIMIT":
         value = max(int(value), 1)
+    elif key == "STAGED_TORRENT_STORAGE_PERCENT":
+        try:
+            value = max(1, min(int(value), 100))
+        except ValueError:
+            await send_message(
+                message,
+                "Invalid value! STAGED_TORRENT_STORAGE_PERCENT must be a number from 1 to 100.",
+            )
+            return await update_buttons(pre_message, "var")
     elif key == "TORRENT_TIMEOUT":
         await TorrentManager.change_aria2_option("bt-stop-timeout", value)
         value = int(value)
@@ -1228,6 +1322,10 @@ async def edit_variable(_, message, pre_message, key):
         for x in fx:
             x = x.lstrip(".")
             excluded_extensions.append(x.strip().lower())
+    elif key == "BLACKLISTED_KEYWORDS":
+        blacklisted_keywords.clear()
+        for x in str(value).split():
+            blacklisted_keywords.append(x.strip().lower())
     elif key == "GDRIVE_ID":
         if drives_names and drives_names[0] == "Main":
             drives_ids[0] = value
@@ -1278,6 +1376,19 @@ async def edit_variable(_, message, pre_message, key):
         value = str(value)
     elif key == "DEBRID_LINK_API":
         value = str(value)
+    elif key in ("ALLDEBRID_API_KEY", "SEEDR_EMAIL", "SEEDR_PASSWORD"):
+        value = str(value)
+    elif key == "ALLDEBRID_NO_SEED_TIMEOUT":
+        try:
+            value = int(value)
+            if value < 0:
+                raise ValueError
+        except ValueError:
+            await send_message(
+                message,
+                "Invalid value! ALLDEBRID_NO_SEED_TIMEOUT must be 0 (no limit) or seconds.",
+            )
+            return await update_buttons(pre_message, "var")
     elif value.isdigit():
         value = int(value)
     elif value.startswith("[") and value.endswith("]"):
@@ -1487,6 +1598,16 @@ async def _handle_service_toggle(key, disabled):
                     LOGGER.info("RSS Scheduler started via Module Settings")
                 except Exception:
                     pass
+    elif key == "DISABLE_PLUGINS":
+        from ..core.plugin_manager import get_plugin_manager
+
+        manager = get_plugin_manager()
+        if disabled:
+            await manager.unload_all()
+            LOGGER.info("Plugins unloaded via Module Settings")
+        else:
+            await manager.boot()
+            LOGGER.info("Plugins loaded via Module Settings")
 
 
 @new_task
@@ -1858,7 +1979,7 @@ async def edit_bot_settings(client, query):
             else []
         )
         value = deepcopy(DEFAULT_CONFIG.get(data[2], ""))
-        if data[2] in ("IMAGES", "SEARCH_PLUGINS", "USENET_SERVERS", "YT_TAGS", "IMG_SOURCES"):
+        if data[2] in ("IMAGES", "SEARCH_PLUGINS", "USENET_SERVERS", "YT_TAGS", "IMG_SOURCES", "PLUGIN_INDEXES"):
             value = deepcopy(DEFAULT_CONFIG.get(data[2], []))
         elif data[2] in DEFAULT_VALUES:
             if (
@@ -1876,6 +1997,8 @@ async def edit_bot_settings(client, query):
         elif data[2] == "EXCLUDED_EXTENSIONS":
             excluded_extensions.clear()
             excluded_extensions.extend(["aria2", "!qB"])
+        elif data[2] == "BLACKLISTED_KEYWORDS":
+            blacklisted_keywords.clear()
         elif data[2] == "TORRENT_TIMEOUT":
             await TorrentManager.change_aria2_option("bt-stop-timeout", "0")
             await database.update_aria2("bt-stop-timeout", "0")

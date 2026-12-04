@@ -10,13 +10,19 @@ from time import time
 from aiofiles.os import makedirs, remove
 from aiofiles.os import path as aiopath
 from langcodes import Language
-from pyrogram.enums import ButtonStyle
+from pyrogram.enums import ButtonStyle, ChatType
 from pyrogram.filters import create
 from pyrogram.handlers import MessageHandler
 
 from web.security import make_signed_token
 
-from .. import auth_chats, excluded_extensions, sudo_users, user_data
+from .. import (
+    auth_chats,
+    blacklisted_keywords,
+    excluded_extensions,
+    sudo_users,
+    user_data,
+)
 from ..core.config_manager import BinConfig, Config
 from ..core.tg_client import TgClient
 from ..helper.ext_utils.bot_utils import (
@@ -25,15 +31,21 @@ from ..helper.ext_utils.bot_utils import (
     update_user_ldata,
 )
 from ..helper.ext_utils.db_handler import database
+from ..helper.ext_utils.filter_utils import compile_pattern
 from ..helper.ext_utils.leech_font import LEECH_FONT_STYLES, normalize_leech_font
 from ..helper.ext_utils.media_utils import create_thumb, normalize_encode_profile
 from ..helper.ext_utils.mega_utils import get_mega_account_info
-from ..helper.ext_utils.status_utils import get_readable_file_size
+from ..helper.ext_utils.session_crypt import SessionCrypt, SessionCryptError
+from ..helper.ext_utils.session_vault import UserSession, vault
+from ..helper.ext_utils.settings_portal import PortalError, SettingsPortal
+from ..helper.ext_utils.status_utils import get_readable_file_size, get_readable_time
 from ..helper.ext_utils.telegram_destinations import (
     format_named_leech_dumps,
     normalize_named_leech_dumps,
+    parse_leech_dump_destination,
     parse_named_leech_dumps,
 )
+from ..helper.telegram_helper.bot_commands import BotCommands
 from ..helper.telegram_helper.button_build import ButtonMaker
 from ..helper.telegram_helper.compat import get_user_mention
 from ..helper.telegram_helper.message_utils import (
@@ -42,6 +54,7 @@ from ..helper.telegram_helper.message_utils import (
     send_file,
     send_message,
 )
+from ..helper.telegram_helper.prompt import STOP, ask_in_pm
 
 handler_dict = {}
 
@@ -70,6 +83,8 @@ leech_options = [
     "LEECH_FONT",
     "LEECH_CAPTION",
     "THUMBNAIL_LAYOUT",
+    "AUTO_LEECH_MAX_LINKS",
+    "AUTO_LEECH_EXT",
 ]
 uphoster_options = [
     "GOFILE_TOKEN",
@@ -93,16 +108,37 @@ ffset_options = [
 ]
 advanced_options = [
     "EXCLUDED_EXTENSIONS",
+    "BLACKLISTED_KEYWORDS",
     "NAME_SWAP",
     "AUTORENAME_TEMPLATE",
     "YT_DLP_OPTIONS",
     "UPLOAD_PATHS",
     "USER_COOKIE_FILE",
+    "USER_SESSION",
 ]
 yt_options = ["YT_DESP", "YT_TAGS", "YT_CATEGORY_ID", "YT_PRIVACY_STATUS"]
 mega_options = ["MEGA_EMAIL", "MEGA_PASSWORD"]
+seedr_options = ["SEEDR_EMAIL", "SEEDR_PASSWORD", "SEEDR_DELETE_FOLDER"]
+clone_options = [
+    "CLONE_DUMP_CHATS",
+    "CLONE_CONTENT_TYPE",
+    "CLONE_EXCLUDED_EXTENSIONS",
+    "CLONE_FILTERS",
+]
 
 user_settings_text = {
+    "USER_SESSION": (
+        "String Session",
+        "Your own telegram session, sealed with a passphrase you choose. The bot "
+        "stores only the ciphertext, salt and nonce, never the passphrase and never "
+        "the derived key, so a database dump carries nothing usable. After one "
+        "unlock the key is held in memory for 12h and is lost on restart. An owner "
+        "who patches the running bot can read the plaintext during that window. If "
+        "that is not acceptable to you, do not use this.",
+        f"""<i>Send your Pyrogram V2 string session. Generate one with /{BotCommands.GenPyroSessCommand}.
+The message is deleted the moment it arrives.</i>
+┖ <b>Time Left :</b> <code>60 sec</code>""",
+    ),
     "THUMBNAIL": (
         "Photo or Doc",
         "Custom Thumbnail is used as the thumbnail for the files you upload to telegram in media or document mode.",
@@ -185,7 +221,10 @@ Add <code>|topic_id</code> after the chat ID:
         "<code>{duration}</code>, <code>{quality}</code>, "
         "<code>{languages}</code>, <code>{subtitles}</code>, "
         "<code>{md5_hash}</code>, <code>{mime_type}</code>, "
-        "<code>{prefilename}</code>, and <code>{precaption}</code>."
+        "<code>{prefilename}</code>, <code>{precaption}</code>, "
+        "<code>{smartcaption}</code>, <code>{orig_filename}</code>, "
+        "<code>{show_name}</code>, <code>{season}</code>, <code>{episode}</code>, "
+        "<code>{year}</code> and <code>{imdb_url}</code>."
         "\nExample: <code>{filename} {quality}</code>"
         "\n┖ <b>Time Left :</b> <code>60 sec</code>",
     ),
@@ -223,6 +262,41 @@ Add <code>|topic_id</code> after the chat ID:
         "",
         "",
         "Send exluded extenions seperated by space without dot at beginning. </i> \n┖ <b>Time Left :</b> <code>60 sec</code>",
+    ),
+    "BLACKLISTED_KEYWORDS": (
+        "Space separated keywords",
+        "Tasks whose name or link contains one of these words are cancelled. Overrides the owner list.",
+        "<i>Send blacklisted keywords separated by space (e.g. hdcam camrip hdtc).</i> \n┖ <b>Time Left :</b> <code>60 sec</code>",
+    ),
+    "AUTO_LEECH_MAX_LINKS": (
+        "Number",
+        "Maximum direct media links to auto-leech per message for your requests.",
+        "<i>Send the maximum number of direct media links to auto-leech per message (e.g. 5, 10, 20).</i> \n┖ <b>Time Left :</b> <code>60 sec</code>",
+    ),
+    "AUTO_LEECH_EXT": (
+        "Space or comma-separated extensions/domains",
+        "Custom extensions or domain keywords to auto-leech for your requests.",
+        "<i>Send custom extensions or domain keywords to auto-leech (e.g. zip, rar, 7z or video-downloads.googleusercontent.com).</i> \n┖ <b>Time Left :</b> <code>60 sec</code>",
+    ),
+    "CLONE_DUMP_CHATS": (
+        "Dict",
+        "Default destinations for /clone when -ud is not given.",
+        "<i>Send a dict of name to chat id. Example: {'Movies': -1001234567890}</i> \n┖ <b>Time Left :</b> <code>60 sec</code>",
+    ),
+    "CLONE_CONTENT_TYPE": (
+        "doc | med | all",
+        "Restrict /clone to documents only, media only, or everything.",
+        "<i>Send one of: <code>doc</code>, <code>med</code>, <code>all</code></i> \n┖ <b>Time Left :</b> <code>60 sec</code>",
+    ),
+    "CLONE_EXCLUDED_EXTENSIONS": (
+        "Space separated extensions",
+        "Extensions skipped by /clone only. Independent of the leech list.",
+        "<i>Send extensions separated by space. Example: mkv srt txt</i> \n┖ <b>Time Left :</b> <code>60 sec</code>",
+    ),
+    "CLONE_FILTERS": (
+        "Dict",
+        "Regex applied to every /clone task. mn keeps matching names, xn drops them, mc and xc do the same against the caption.",
+        "<i>Send a dict. Example: {'mn': '1080p', 'xc': 'sample'}</i> \n┖ <b>Time Left :</b> <code>60 sec</code>",
     ),
     "NAME_SWAP": (
         "",
@@ -401,6 +475,22 @@ Here I will explain how to use mltb.* which is reference to files you want to wo
         "Your Mega.nz account password for per-user Mega downloads & uploads.",
         "<i>Send your Mega.nz account password.</i> \n┖ <b>Time Left :</b> <code>60 sec</code>",
     ),
+    "SEEDR_EMAIL": (
+        "String",
+        "Your Seedr.cc account email for per-user Seedr cloud downloads.",
+        "<i>Send your Seedr.cc email address.</i> \n┖ <b>Time Left :</b> <code>60 sec</code>",
+    ),
+    "SEEDR_PASSWORD": (
+        "String",
+        "Your Seedr.cc account password for per-user Seedr cloud downloads.",
+        "<i>Send your Seedr.cc account password.</i> \n┖ <b>Time Left :</b> <code>60 sec</code>",
+    ),
+    "SEEDR_DELETE_FOLDER": (
+        "Bool",
+        "Removes the folder from Seedr once the download finishes, so the "
+        "account does not fill up. Toggled from the Seedr Tools panel.",
+        "<i>Toggle it from the Seedr Tools panel.</i>",
+    ),
     "DRIVE_CAT": (
         "Dict",
         "User-defined GDrive categories (name → drive_id). Format: {\"name\": \"drive_id|index_link\"}.",
@@ -425,6 +515,7 @@ async def get_user_settings(from_user, stype="main"):
         buttons.data_button("⚙ Leech Settings", f"userset {user_id} leech")
         buttons.data_button("⚙ Uphoster Settings", f"userset {user_id} uphoster")
         buttons.data_button("⚙ FF Media Settings", f"userset {user_id} ffset")
+        buttons.data_button("⚙ Clone Settings", f"userset {user_id} clone")
 
         is_sudo = user_id == Config.OWNER_ID or user_id in sudo_users or user_dict.get("SUDO")
         if is_sudo:
@@ -433,14 +524,22 @@ async def get_user_settings(from_user, stype="main"):
         buttons.data_button(
             "Mics Settings", f"userset {user_id} advanced", position="l_body"
         )
+        buttons.data_button("Export", f"userset {user_id} export", "footer")
+        buttons.data_button("Import", f"userset {user_id} import", "footer")
 
         if user_dict and any(
             key in user_dict
             for key in list(user_settings_text.keys())
             + [
                 "USER_TOKENS",
+                "BOT_PM",
+                "ONLY_LEECH_DUMP",
+                "USER_AUTO_LEECH",
                 "AS_DOCUMENT",
                 "EQUAL_SPLITS",
+                "MEDIA_SPLIT",
+                "SMART_AUTORENAME",
+                "AUTO_THUMBNAIL",
                 "MEDIA_GROUP",
                 "STOP_DUPLICATE",
                 "DEFAULT_UPLOAD",
@@ -493,13 +592,21 @@ async def get_user_settings(from_user, stype="main"):
             f"✦ Swap to {'OWNER' if not def_cookies else 'USER'}'s Cookie File",
             f"userset {user_id} tog USE_DEFAULT_COOKIE {'f' if def_cookies else 't'}",
         )
+        user_bot_pm = user_dict["BOT_PM"] if "BOT_PM" in user_dict else Config.BOT_PM
+        if user_bot_pm:
+            buttons.data_button("Disable Bot PM", f"userset {user_id} tog BOT_PM f")
+            bot_pm_str = "Enabled" if "BOT_PM" in user_dict else "Enabled (Default)"
+        else:
+            buttons.data_button("Enable Bot PM", f"userset {user_id} tog BOT_PM t")
+            bot_pm_str = "Disabled" if "BOT_PM" in user_dict else "Disabled (Default)"
         btns = buttons.build_menu(2)
 
         text = f"""<b>✦ GENERAL SETTINGS</b>
 <code>├─ Name      : </code>{user_name}
 <code>├─ Upload Pkg: {du}</code>
 <code>├─ Usage Mode: {tr}'s token/config</code>
-<code>└─ YT Cookies: {cookie_mode}</code>
+<code>├─ YT Cookies: {cookie_mode}</code>
+<code>└─ Bot PM    : {bot_pm_str}</code>
 """
 
     elif stype == "leech":
@@ -598,6 +705,48 @@ async def get_user_settings(from_user, stype="main"):
                 "Enable Media Group", f"userset {user_id} tog MEDIA_GROUP t"
             )
             media_group = "Disabled"
+        if (
+            user_dict.get("MEDIA_SPLIT", True)
+            if "MEDIA_SPLIT" in user_dict
+            else Config.MEDIA_SPLIT
+        ):
+            buttons.data_button(
+                "Media Split: FFmpeg", f"userset {user_id} tog MEDIA_SPLIT f"
+            )
+            media_split = "FFmpeg (.part001.mkv)"
+        else:
+            buttons.data_button(
+                "Media Split: Binary", f"userset {user_id} tog MEDIA_SPLIT t"
+            )
+            media_split = "Binary (.mkv.001)"
+        if (
+            user_dict.get("SMART_AUTORENAME", False)
+            or "SMART_AUTORENAME" not in user_dict
+            and Config.SMART_AUTORENAME
+        ):
+            buttons.data_button(
+                "Disable Smart Autorename", f"userset {user_id} tog SMART_AUTORENAME f"
+            )
+            smart_autorename = "Enabled"
+        else:
+            buttons.data_button(
+                "Enable Smart Autorename", f"userset {user_id} tog SMART_AUTORENAME t"
+            )
+            smart_autorename = "Disabled"
+        if (
+            user_dict.get("AUTO_THUMBNAIL", False)
+            or "AUTO_THUMBNAIL" not in user_dict
+            and Config.AUTO_THUMBNAIL
+        ):
+            buttons.data_button(
+                "Disable Auto Thumbnail", f"userset {user_id} tog AUTO_THUMBNAIL f"
+            )
+            auto_thumb = "Enabled"
+        else:
+            buttons.data_button(
+                "Enable Auto Thumbnail", f"userset {user_id} tog AUTO_THUMBNAIL t"
+            )
+            auto_thumb = "Disabled"
         buttons.data_button(
             "Thumbnail Layout", f"userset {user_id} menu THUMBNAIL_LAYOUT"
         )
@@ -610,6 +759,41 @@ async def get_user_settings(from_user, stype="main"):
         leech_dest = _display_value(leech_dest)
         thumb_layout = _display_value(thumb_layout)
 
+        if user_dict.get("ONLY_LEECH_DUMP", False):
+            buttons.data_button(
+                "Disable Only Leech Dump", f"userset {user_id} tog ONLY_LEECH_DUMP f"
+            )
+            only_leech_dump = "Enabled"
+        else:
+            buttons.data_button(
+                "Enable Only Leech Dump", f"userset {user_id} tog ONLY_LEECH_DUMP t"
+            )
+            only_leech_dump = "Disabled"
+
+        if user_dict.get("USER_AUTO_LEECH", False):
+            buttons.data_button(
+                "Disable Auto-Leech", f"userset {user_id} tog USER_AUTO_LEECH f"
+            )
+            user_auto_leech = "Enabled"
+        else:
+            buttons.data_button(
+                "Enable Auto-Leech", f"userset {user_id} tog USER_AUTO_LEECH t"
+            )
+            user_auto_leech = "Disabled"
+        if not Config.AUTO_LEECH:
+            user_auto_leech += " (off by owner)"
+        buttons.data_button(
+            "Auto-Leech Max Links", f"userset {user_id} menu AUTO_LEECH_MAX_LINKS"
+        )
+        if "AUTO_LEECH_MAX_LINKS" in user_dict:
+            auto_leech_max_links = f"{user_dict['AUTO_LEECH_MAX_LINKS']}"
+        else:
+            auto_leech_max_links = f"{Config.AUTO_LEECH_MAX_LINKS} (Default)"
+        buttons.data_button(
+            "Auto-Leech Custom Ext", f"userset {user_id} menu AUTO_LEECH_EXT"
+        )
+        auto_leech_ext = _display_value(", ".join(user_dict.get("AUTO_LEECH_EXT") or []))
+
         buttons.data_button("↩ BACK", f"userset {user_id} back", "footer")
         buttons.data_button("✕ CLOSE", f"userset {user_id} close", "footer", style=ButtonStyle.DANGER)
         btns = buttons.build_menu(2)
@@ -621,13 +805,20 @@ async def get_user_settings(from_user, stype="main"):
 ├─ {'Split Size':<15}: {get_readable_file_size(TgClient.MAX_SPLIT_SIZE)} (automatic)
 ├─ {'Equal Splits':<15}: {equal_splits}
 ├─ {'Media Group':<15}: {media_group}
+├─ {'Media Split':<15}: {media_split}
+├─ {'Smart Rename':<15}: {smart_autorename}
+├─ {'Auto Thumb':<15}: {auto_thumb}
 ├─ {'Prefix':<15}: {escape(lprefix)}
 ├─ {'Suffix':<15}: {escape(lsuffix)}
 ├─ {'Font':<15}: {escape(lfont)}
 ├─ {'Caption':<15}: {escape(lcap)}
 ├─ {'Leech Dump':<15}: {leech_dest}
 ├─ {'Dump Mode':<15}: {dump_mode_text}
-└─ {'Thumb Layout':<15}: {thumb_layout}
+├─ {'Only Dump':<15}: {only_leech_dump}
+├─ {'Thumb Layout':<15}: {thumb_layout}
+├─ {'Auto-Leech':<15}: {user_auto_leech}
+├─ {'Auto Max Links':<15}: {auto_leech_max_links}
+└─ {'Auto Custom Ext':<15}: {auto_leech_ext}
 </code>
 """
 
@@ -943,6 +1134,8 @@ async def get_user_settings(from_user, stype="main"):
 
         buttons.data_button("⚙ YT Up Tools", f"userset {user_id} yttools")
         buttons.data_button("⚙ Mega Tools", f"userset {user_id} mega")
+        if not Config.DISABLE_SEEDR:
+            buttons.data_button("⚙ Seedr Tools", f"userset {user_id} seedr")
         if Config.DRIVE_CATEGORY_MODE:
             dc_enabled = user_dict.get("drive_cat_mode", False)
             buttons.data_button(
@@ -1003,6 +1196,57 @@ async def get_user_settings(from_user, stype="main"):
 ├─ {'Account':<9}: {account_status}
 ├─ {'Email':<9}: {email_display}
 └─ {'Password':<9}: {pass_display}
+</code>
+"""
+
+    elif stype == "seedr":
+        seedr_email = user_dict.get("SEEDR_EMAIL", "")
+        seedr_password = user_dict.get("SEEDR_PASSWORD", "")
+        seedr_delete = user_dict.get("SEEDR_DELETE_FOLDER", Config.SEEDR_DELETE_FOLDER)
+        has_creds = bool(seedr_email and seedr_password)
+        masked_pass = (
+            seedr_password[:2] + "*" * (len(seedr_password) - 4) + seedr_password[-2:]
+            if len(seedr_password) > 6
+            else "****"
+        ) if seedr_password else ""
+
+        buttons.data_button("Seedr Email", f"userset {user_id} menu SEEDR_EMAIL")
+        if seedr_email:
+            buttons.data_button(
+                "Seedr Password", f"userset {user_id} menu SEEDR_PASSWORD"
+            )
+        buttons.data_button(
+            f"Delete Folder: {'ON' if seedr_delete else 'OFF'}",
+            f"userset {user_id} tog SEEDR_DELETE_FOLDER {'f' if seedr_delete else 't'}",
+        )
+        if has_creds:
+            buttons.data_button(
+                "Clear Seedr Storage",
+                f"userset {user_id} clear_seedr",
+                position="l_body",
+            )
+            buttons.data_button(
+                "Remove Account",
+                f"userset {user_id} remove SEEDR_EMAIL",
+                position="l_body",
+            )
+
+        buttons.data_button("Back", f"userset {user_id} back mirror", "footer")
+        buttons.data_button(
+            "Close", f"userset {user_id} close", "footer", style=ButtonStyle.DANGER
+        )
+        btns = buttons.build_menu(1)
+
+        email_display = _display_value(seedr_email, "Not Set")
+        pass_display = _display_value(masked_pass if seedr_password else None, "Not Set")
+        account_status = "✅ Configured" if has_creds else "❌ Not Configured"
+        delete_display = "Enabled" if seedr_delete else "Disabled"
+        text = f"""<b>✦ SEEDR SETTINGS</b>
+<code>┌─ {'Name':<9}: {user_name}
+├─ {'Account':<9}: {account_status}
+├─ {'Email':<9}: {email_display}
+├─ {'Password':<9}: {pass_display}
+└─ {'Del Folder':<9}: {delete_display}
 </code>
 """
 
@@ -1096,6 +1340,17 @@ async def get_user_settings(from_user, stype="main"):
         if ex_ex != "None":
             ex_ex = ", ".join(ex_ex)
 
+        buttons.data_button(
+            "Blacklisted Keywords", f"userset {user_id} menu BLACKLISTED_KEYWORDS"
+        )
+        if user_dict.get("BLACKLISTED_KEYWORDS", False):
+            bl_kw = ", ".join(user_dict["BLACKLISTED_KEYWORDS"])
+        elif "BLACKLISTED_KEYWORDS" not in user_dict and blacklisted_keywords:
+            bl_kw = ", ".join(blacklisted_keywords)
+        else:
+            bl_kw = "None"
+        bl_kw = _display_value(bl_kw)
+
         ns_msg = (
             _display_value(swap)
             if (swap := user_dict.get("NAME_SWAP", False))
@@ -1144,6 +1399,19 @@ async def get_user_settings(from_user, stype="main"):
             buttons.data_button("Enable Auto FileToLink", f"userset {user_id} tog AUTO_FILETOLINK t")
             auto_ftl = "Disabled"
 
+        buttons.data_button(
+            "✦ USER SESSION", f"userset {user_id} menu USER_SESSION"
+        )
+        if user_dict.get("USER_SESSION") and vault.has(user_id):
+            buttons.data_button(
+                "Lock Now", f"userset {user_id} sesslock", style=ButtonStyle.DANGER
+            )
+            sess_state = f"Unlocked ({get_readable_time(vault.ttl_left(user_id))} left)"
+        elif user_dict.get("USER_SESSION"):
+            sess_state = "Locked"
+        else:
+            sess_state = "Not Exists"
+
         buttons.data_button("↩ BACK", f"userset {user_id} back", "footer")
         buttons.data_button("✕ CLOSE", f"userset {user_id} close", "footer", style=ButtonStyle.DANGER)
         btns = buttons.build_menu(1)
@@ -1154,9 +1422,41 @@ async def get_user_settings(from_user, stype="main"):
 ├─ {'Auto-Rename':<11}: {ar_msg}
 ├─ {'Auto F2Link':<11}: {auto_ftl}
 ├─ {'Exclud Exts':<11}: {ex_ex}
+├─ {'Blacklisted':<11}: {bl_kw}
 ├─ {'Up Paths':<11}: {upload_paths}
 ├─ {'YT-DLP Opts':<11}: {ytopt}
-└─ {'YT Cookie':<11}: {user_cookie_msg}
+├─ {'YT Cookie':<11}: {user_cookie_msg}
+└─ {'User Sess':<11}: {sess_state}
+</code>
+"""
+    elif stype == "clone":
+        buttons.data_button("✦ DESTINATIONS", f"userset {user_id} menu CLONE_DUMP_CHATS")
+        buttons.data_button(
+            "✦ CONTENT TYPE", f"userset {user_id} menu CLONE_CONTENT_TYPE"
+        )
+        buttons.data_button(
+            "✦ EXCLUDED EXT", f"userset {user_id} menu CLONE_EXCLUDED_EXTENSIONS"
+        )
+        buttons.data_button("✦ REGEX FILTERS", f"userset {user_id} menu CLONE_FILTERS")
+        buttons.data_button("↩ BACK", f"userset {user_id} back", "footer")
+        buttons.data_button("✕ CLOSE", f"userset {user_id} close", "footer", style=ButtonStyle.DANGER)
+        btns = buttons.build_menu(2)
+
+        dests = user_dict.get("CLONE_DUMP_CHATS") or {}
+        dests = _display_value(", ".join(dests) if dests else "None")
+        exts = user_dict.get("CLONE_EXCLUDED_EXTENSIONS") or []
+        exts = _display_value(", ".join(exts) if exts else "None")
+        rules = user_dict.get("CLONE_FILTERS") or {}
+        rules = _display_value(", ".join(k for k, v in rules.items() if v) or "None")
+        ctype = _display_value(
+            user_dict.get("CLONE_CONTENT_TYPE") or Config.CLONE_CONTENT_TYPE
+        )
+        text = f"""<b>✦ CLONE SETTINGS</b>
+<code>┌─ {'Name':<12}: {user_name}
+├─ {'Destinations':<12}: {dests}
+├─ {'Content Type':<12}: {ctype}
+├─ {'Excluded Ext':<12}: {exts}
+└─ {'Regex':<12}: {rules}
 </code>
 """
     elif stype == "yttools":
@@ -1245,6 +1545,66 @@ async def send_user_settings(_, message):
     handler_dict[from_user.id] = False
     msg, button = await get_user_settings(from_user)
     await send_message(message, msg, button)
+
+
+@new_task
+async def do_export(_, message, rfunc):
+    user_id = message.from_user.id
+    handler_dict[user_id] = False
+    phrase = message.text
+    await delete_message(message)
+    try:
+        blob, count = await SettingsPortal.export(user_id, phrase)
+    except (PortalError, SessionCryptError) as err:
+        await send_message(message, str(err))
+        await rfunc()
+        return
+    finally:
+        phrase = None
+    with BytesIO(blob) as out:
+        out.name = f"amaterasu-settings-{user_id}.json"
+        await send_file(
+            message,
+            out,
+            f"<b>{count} setting(s) exported.</b> Import needs the same "
+            "passphrase, so keep it somewhere safe.",
+        )
+    await rfunc()
+
+
+@new_task
+async def do_import(_, message, rfunc):
+    user_id = message.from_user.id
+    handler_dict[user_id] = False
+    phrase = (message.caption or "").strip()
+    doc = message.document
+    if not phrase:
+        await delete_message(message)
+        await send_message(
+            message, "Send the file again with the passphrase as its caption."
+        )
+        await rfunc()
+        return
+    if doc.file_size > SettingsPortal.MAX_BYTES:
+        await delete_message(message)
+        await send_message(message, "That file is too big to be a settings export.")
+        await rfunc()
+        return
+    blob = await message.download(in_memory=True)
+    await delete_message(message)
+    try:
+        taken, refused = await SettingsPortal.restore(user_id, blob.getvalue(), phrase)
+    except (PortalError, SessionCryptError) as err:
+        await send_message(message, str(err))
+        await rfunc()
+        return
+    finally:
+        phrase = None
+    note = f"<b>Restored {taken} setting(s).</b>"
+    if refused:
+        note += f"\nIgnored: <code>{escape(', '.join(refused))}</code>"
+    await send_message(message, note)
+    await rfunc()
 
 
 @new_task
@@ -1391,6 +1751,66 @@ async def set_option(_, message, option, rfunc):
         for x in fx:
             x = x.lstrip(".")
             value.append(x.strip().lower())
+    elif option == "AUTO_LEECH_MAX_LINKS":
+        if isinstance(value, str) and value.isdigit():
+            value = int(value)
+        elif not isinstance(value, int):
+            await send_message(message, "Auto Leech Max Links must be a whole number.")
+            return
+    elif option == "AUTO_LEECH_EXT":
+        raw_list = [
+            x.strip().lower() for x in value.replace(",", " ").split() if x.strip()
+        ]
+        value = [
+            x.lstrip(".") if not ("." in x and not x.startswith(".")) else x
+            for x in raw_list
+        ]
+    elif option == "BLACKLISTED_KEYWORDS":
+        value = [x.strip().lower() for x in value.split()]
+    elif option == "CLONE_CONTENT_TYPE":
+        value = value.strip().lower()
+        if value in ("media", "medias"):
+            value = "med"
+        if value not in ("doc", "med", "all"):
+            await send_message(message, "Must be one of: doc, med, all")
+            return
+    elif option == "CLONE_EXCLUDED_EXTENSIONS":
+        value = [x.lstrip(".").strip().lower() for x in value.split() if x.strip()]
+    elif option == "CLONE_DUMP_CHATS":
+        try:
+            value = literal_eval(value)
+            if not isinstance(value, dict):
+                raise TypeError
+            for dest in value.values():
+                parse_leech_dump_destination(dest, user_id)
+        except ValueError as err:
+            await send_message(message, str(err))
+            return
+        except Exception:
+            await send_message(
+                message, "Must be a dict. Example: {'Movies': -1001234567890}"
+            )
+            return
+    elif option == "CLONE_FILTERS":
+        try:
+            value = literal_eval(value)
+            if not isinstance(value, dict):
+                raise TypeError
+        except Exception:
+            await send_message(message, "Must be a dict. Example: {'mn': '1080p'}")
+            return
+        bad = set(value) - {"mn", "xn", "mc", "xc"}
+        if bad:
+            await send_message(
+                message, f"Unknown keys: {', '.join(sorted(bad))}. Use mn, xn, mc, xc"
+            )
+            return
+        for key, pattern in value.items():
+            try:
+                compile_pattern(pattern, f"-{key}")
+            except ValueError as err:
+                await send_message(message, escape(str(err)))
+                return
     elif option == "LEECH_FONT":
         value = normalize_leech_font(value)
         if not value:
@@ -1511,6 +1931,8 @@ async def get_menu(option, message, user_id):
         "TERABOX_COOKIE",
     ]:
         key = "file"
+    elif option == "USER_SESSION":
+        key = "sesset"
     else:
         key = "set"
     buttons.data_button("✦ CHANGE" if user_dict.get(option, False) else "✦ SET",
@@ -1549,12 +1971,18 @@ async def get_menu(option, message, user_id):
         back_to = option.split("_")[0].lower()
     elif option in mega_options:
         back_to = "mega"
+    elif option in seedr_options:
+        back_to = "seedr"
+    elif option in clone_options:
+        back_to = "clone"
     else:
         back_to = "back"
     buttons.data_button("↩ BACK", f"userset {user_id} {back_to}", "footer")
     buttons.data_button("✕ CLOSE", f"userset {user_id} close", "footer", style=ButtonStyle.DANGER)
     val = user_dict.get(option)
-    if option in file_dict and await aiopath.exists(file_dict[option]):
+    if option == "USER_SESSION":
+        val = "Exists" if val else None
+    elif option in file_dict and await aiopath.exists(file_dict[option]):
         val = "Exists"
     elif option == "METADATA":
         current_meta_val = user_dict.get(option)
@@ -1714,6 +2142,65 @@ async def _handle_enc_create(client, message, rfunc):
     await rfunc()
 
 
+_USERS_DUMP_SKIP = {
+    "USER_SESSION",
+    "usess",
+    "VERIFY_TOKEN",
+    "MEGA_PASSWORD",
+    "SEEDR_PASSWORD",
+}
+
+
+@new_task
+async def set_user_session(client, query):
+    user_id = query.from_user.id
+    handler_dict[user_id] = False
+    phrase = await ask_in_pm(
+        user_id,
+        "<b>✦ STEP 1 OF 2 — PASSPHRASE</b>\n"
+        "<i>Choose a passphrase, at least 8 characters.</i>\n"
+        "<i>It is never stored. Lose it and the session is unrecoverable.</i>\n"
+        "└ Timeout  : <i>◷ 120 sec</i>",
+    )
+    if phrase is None or phrase == STOP:
+        await update_user_settings(query, "advanced")
+        return
+    if len(phrase) < 8:
+        await send_message(user_id, "Passphrase must be at least 8 characters.")
+        await update_user_settings(query, "advanced")
+        return
+    session = await ask_in_pm(
+        user_id,
+        "<b>✦ STEP 2 OF 2 — SESSION</b>\n"
+        "<i>Send your Pyrogram V2 string session.</i>\n"
+        "<i>The message is deleted the moment it arrives.</i>\n"
+        "└ Timeout  : <i>◷ 120 sec</i>",
+    )
+    if session is None or session == STOP:
+        await update_user_settings(query, "advanced")
+        return
+    session = session.strip()
+    if len(session) < 300:
+        await send_message(user_id, "That does not look like a string session.")
+        await update_user_settings(query, "advanced")
+        return
+    record, key = await SessionCrypt.seal(phrase, user_id, session)
+    session = phrase = None
+    update_user_ldata(user_id, "USER_SESSION", record)
+    vault.put(user_id, key, SessionCrypt.salt_of(record))
+    await database.update_user_data(user_id)
+    await send_message(user_id, "Session sealed and unlocked.")
+    await update_user_settings(query, "advanced")
+
+
+@new_task
+async def lock_my_session(_, message):
+    await UserSession.forget(message.from_user.id)
+    await send_message(
+        message, "Session key purged from memory. Any running task will finish."
+    )
+
+
 @new_task
 async def edit_user_settings(client, query):
     from_user = query.from_user
@@ -1749,6 +2236,7 @@ async def edit_user_settings(client, query):
         "gdrive",
         "rclone",
         "encode",
+        "clone",
     ]:
         await query.answer()
         await update_user_settings(query, data[2])
@@ -1762,6 +2250,39 @@ async def edit_user_settings(client, query):
             info_text = await get_mega_account_info(mega_email, mega_password)
             msg += f"\n\n{info_text}"
             await edit_message(message, msg, button)
+    elif data[2] == "seedr":
+        await query.answer()
+        msg, button = await get_user_settings(query.from_user, "seedr")
+        await edit_message(message, msg, button)
+        seedr_email = user_dict.get("SEEDR_EMAIL", "")
+        seedr_password = user_dict.get("SEEDR_PASSWORD", "")
+        if seedr_email and seedr_password:
+            try:
+                from ..core.seedr_client import SeedrClient
+
+                sc = SeedrClient(seedr_email, seedr_password)
+                await sc.login()
+                space_max, space_used = await sc.get_space()
+                msg += f"\n<b>Seedr Space</b> : <code>{get_readable_file_size(space_used)} / {get_readable_file_size(space_max)}</code>"
+            except Exception as e:
+                msg += f"\n<b>Seedr Login Failed</b> : {escape(str(e))}"
+            await edit_message(message, msg, button)
+    elif data[2] == "clear_seedr":
+        seedr_email = user_dict.get("SEEDR_EMAIL", "")
+        seedr_password = user_dict.get("SEEDR_PASSWORD", "")
+        if seedr_email and seedr_password:
+            try:
+                from .seedr import clear_seedr_account
+
+                t_c, f_c = await clear_seedr_account(seedr_email, seedr_password)
+                await query.answer(
+                    f"Removed {t_c} torrent(s) and {f_c} folder(s)!", show_alert=True
+                )
+            except Exception as e:
+                await query.answer(f"Error: {e}"[:180], show_alert=True)
+        else:
+            await query.answer("Seedr credentials missing!", show_alert=True)
+        await update_user_settings(query, "seedr")
     elif data[2] == "yttools":
         await query.answer()
         await update_user_settings(query, data[2])
@@ -1866,6 +2387,48 @@ async def edit_user_settings(client, query):
             "<i>Choose one or more services. At least one must remain active.</i>"
         )
         await edit_message(message, text, buttons.build_menu(1))
+    elif data[2] == "sesslock":
+        await UserSession.forget(user_id)
+        await query.answer("Session key purged from memory.", show_alert=True)
+        await update_user_settings(query, "advanced")
+    elif data[2] == "sesset":
+        if query.message.chat.type != ChatType.PRIVATE:
+            await query.answer(
+                "Open the bot in private chat to set a session.", show_alert=True
+            )
+            return
+        await query.answer()
+        await set_user_session(client, query)
+    elif data[2] in ["export", "import"]:
+        await query.answer()
+        buttons = ButtonMaker()
+        buttons.data_button("↩ BACK", f"userset {user_id} back", "footer")
+        buttons.data_button("✕ CLOSE", f"userset {user_id} close", "footer", style=ButtonStyle.DANGER)
+        if data[2] == "export":
+            body = (
+                "<i>Send a passphrase to lock the file with. "
+                "You need the same one to import it again, and nobody can "
+                "recover it for you.</i>"
+            )
+            func = do_export
+        else:
+            body = (
+                "<i>Send the exported file with its passphrase as the caption. "
+                "Privileges, uploaded files and login state are never "
+                "restored.</i>"
+            )
+            func = do_import
+        await edit_message(
+            message,
+            f"<b>✦ {data[2].upper()} SETTINGS</b>\n"
+            "┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄\n"
+            f"{body}\n"
+            "└ Time Left  : <i>◷ 60 sec</i>",
+            buttons.build_menu(1),
+        )
+        rfunc = partial(update_user_settings, query, "main")
+        pfunc = partial(func, rfunc=rfunc)
+        await event_handler(client, query, pfunc, rfunc, document=data[2] == "import")
     elif data[2] == "menu":
         await query.answer()
         await get_menu(data[3], message, user_id)
@@ -1876,12 +2439,14 @@ async def edit_user_settings(client, query):
             back_to = "gdrive"
         elif data[3] == "drive_cat_mode":
             back_to = "mirror"
-        elif data[3] in ["USER_TOKENS", "USE_DEFAULT_COOKIE"]:
+        elif data[3] in ["USER_TOKENS", "USE_DEFAULT_COOKIE", "BOT_PM"]:
             back_to = "general"
         elif data[3] == "GOFILE_AUTO_CREATE_FOLDER":
             back_to = "gofile"
         elif data[3] == "AUTO_FILETOLINK":
             back_to = "advanced"
+        elif data[3] == "SEEDR_DELETE_FOLDER":
+            back_to = "seedr"
         else:
             back_to = "leech"
         await update_user_settings(query, stype=back_to)
@@ -1963,6 +2528,8 @@ async def edit_user_settings(client, query):
                 update_user_ldata(user_id, data[3], "")
             if data[3] == "MEGA_EMAIL":
                 update_user_ldata(user_id, "MEGA_PASSWORD", "")
+            elif data[3] == "SEEDR_EMAIL":
+                update_user_ldata(user_id, "SEEDR_PASSWORD", "")
             await database.update_user_data(user_id)
             if data[3] == "LEECH_DUMP":
                 await database.update_user_doc(user_id, "LDUMP")
@@ -1970,6 +2537,8 @@ async def edit_user_settings(client, query):
     elif data[2] == "reset":
         await query.answer("Reset Done!", show_alert=True)
         user_dict.pop(data[3], None)
+        if data[3] == "USER_SESSION":
+            await UserSession.forget(user_id)
         if data[3] == "LEECH_DUMP":
             update_user_ldata(user_id, "LEECH_DUMP", {})
             user_data.get(user_id, {}).pop("LDUMP", None)
@@ -1993,6 +2562,7 @@ async def edit_user_settings(client, query):
             for k in list(user_dict.keys()):
                 if k not in ("SUDO", "AUTH", "VERIFY_TOKEN", "VERIFY_TIME"):
                     del user_dict[k]
+            await UserSession.forget(user_id)
             for fpath in [
                 thumb_path,
                 rclone_conf,
@@ -2038,6 +2608,7 @@ async def get_users_settings(_, message):
             if vmsg := "".join(
                 f"{escape(str(k))}: <code>{_display_value(v)}</code>\n"
                 for k, v in d.items()
+                if k not in _USERS_DUMP_SKIP
             ):
                 msg += kmsg + vmsg
         if not msg:

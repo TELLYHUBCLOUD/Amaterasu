@@ -1,23 +1,27 @@
-from cloudscraper import create_scraper
+from base64 import b64decode, b64encode
 from functools import lru_cache
 from hashlib import sha256
 from http.cookiejar import MozillaCookieJar
 from json import JSONDecodeError, loads
-from lxml.etree import HTML
-from os import getenv, path as ospath
+from os import getenv
+from os import path as ospath
 from re import DOTALL, findall, match, search, sub
-from niquests import Session, post, get
+from time import sleep, time
+from urllib.parse import parse_qs, quote, unquote, urljoin, urlparse
+from uuid import uuid4
+
+from cloudscraper import create_scraper
+from curl_cffi.requests import Session as CurlSession
+from lxml.etree import HTML
+from niquests import Session, get, post
 from niquests.adapters import HTTPAdapter
 from niquests.exceptions import (
     ConnectionError as NiquestsConnectionError,
+)
+from niquests.exceptions import (
     Timeout as NiquestsTimeout,
 )
-from time import sleep, time
-from urllib.parse import parse_qs, quote, unquote, urljoin, urlparse
 from urllib3.util.retry import Retry
-from uuid import uuid4
-from base64 import b64decode, b64encode
-from curl_cffi.requests import Session as CurlSession
 
 from ....core.config_manager import Config
 from ...ext_utils.exceptions import DirectDownloadLinkException

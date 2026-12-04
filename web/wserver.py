@@ -252,9 +252,13 @@ async def lifespan(app: FastAPI):
         await _flush_filetolink_totals()
         status_publisher = create_task(_filetolink_status_publisher())
         totals_publisher = create_task(_filetolink_totals_publisher())
+    _register_web_caches()
     try:
         yield
     finally:
+        from bot.helper.ext_utils.mem_guard import monitor as memory_monitor
+
+        memory_monitor.stop()
         await playlist_archives.close()
         if totals_publisher is not None:
             totals_publisher.cancel()
@@ -2565,6 +2569,65 @@ _stream_client_health = {}
 _track_probe_cache = OrderedDict()
 _poster_cache = OrderedDict()
 _subtitle_cache = OrderedDict()
+_link_record_cache = {}
+_LINK_RECORD_TTL = 5
+
+
+def _bytes_cache_size(cache: OrderedDict) -> int:
+    return sum(len(value) for value in list(cache.values()) if isinstance(value, bytes))
+
+
+def _trim_ordered_cache(cache: OrderedDict, aggressive: bool) -> None:
+    keep = 0 if aggressive else len(cache) // 2
+    while len(cache) > keep:
+        cache.popitem(last=False)
+
+
+def _register_web_caches() -> None:
+    from bot.helper.ext_utils import mem_guard
+
+    for name, cache in (("web posters", _poster_cache), ("web subtitles", _subtitle_cache)):
+        mem_guard.register_cache(
+            name,
+            lambda cache=cache: _bytes_cache_size(cache),
+            lambda aggressive, cache=cache: _trim_ordered_cache(cache, aggressive),
+        )
+    mem_guard.register_cache(
+        "web track probes",
+        lambda: 2048 * len(_track_probe_cache),  # shortcut: dicts sized by estimate
+        lambda aggressive: _trim_ordered_cache(_track_probe_cache, aggressive),
+    )
+    mem_guard.monitor.start()
+
+
+async def _link_record(token: str):
+    """FileToLink link record (ttl, cover art, deleted), cached briefly."""
+    now = monotonic()
+    hit = _link_record_cache.get(token)
+    if hit and now - hit[0] < _LINK_RECORD_TTL:
+        return hit[1]
+    from bot.helper.ext_utils.db_handler import database
+
+    record = await database.get_filetolink_link(token)
+    if len(_link_record_cache) > 4096:
+        _link_record_cache.clear()
+    _link_record_cache[token] = (now, record)
+    return record
+
+
+async def _require_live_link(chat_id, message_id: int):
+    """Expired or deleted /stream extras links answer 410 on every route."""
+    from bot.helper.ext_utils.stream_links import gone_detail, link_gone
+
+    try:
+        token = make_route_token(_web_secret(), "stream", int(chat_id), int(message_id))
+    except (TypeError, ValueError):
+        return None
+    record = await _link_record(token)
+    reason = link_gone(record)
+    if reason:
+        raise HTTPException(status_code=410, detail=gone_detail(reason))
+    return record
 _TRACK_PROBE_LIMITS = (6 * 1024 * 1024, 16 * 1024 * 1024, 32 * 1024 * 1024)
 _TRACK_PROBE_INCOMPLETE_ERRORS = ("file ended prematurely", "end of file")
 _TRACK_CACHE_LIMIT = 128
@@ -3862,6 +3925,7 @@ async def stream_options(path: str = ""):
 @app.get("/api/tracks/{token}")
 async def media_tracks(token: str):
     chat_id, message_id = _decode_stream_route_token(token)
+    await _require_live_link(chat_id, message_id)
     client_id, client, message = await get_message_with_stream_client(
         chat_id,
         message_id,
@@ -3903,6 +3967,12 @@ async def media_tracks(token: str):
 @app.get("/poster/{token}")
 async def media_poster(token: str, request: Request):
     chat_id, message_id = _decode_stream_route_token(token)
+    record = await _require_live_link(chat_id, message_id)
+    cover = (record or {}).get("poster") or {}
+    if str(cover.get("url") or "").startswith(("http://", "https://")):
+        return RedirectResponse(cover["url"], status_code=302)
+    if cover.get("chat_id") and cover.get("message_id"):
+        chat_id, message_id = int(cover["chat_id"]), int(cover["message_id"])
     cached = _poster_cache.get(token)
     if cached is not None:
         _poster_cache.move_to_end(token)
@@ -3971,6 +4041,7 @@ async def media_poster(token: str, request: Request):
 @app.get("/subtitle/{token}.vtt")
 async def companion_subtitle(token: str):
     chat_id, message_id = _decode_stream_route_token(token)
+    await _require_live_link(chat_id, message_id)
     cache_key = ("companion", token)
     cached = _subtitle_cache.get(cache_key)
     if cached is not None:
@@ -4016,6 +4087,7 @@ async def embedded_subtitle(token: str, track_index: int):
     if track_index < 0 or track_index > 31:
         raise HTTPException(status_code=404, detail="Subtitle track does not exist")
     chat_id, message_id = _decode_stream_route_token(token)
+    await _require_live_link(chat_id, message_id)
     cache_key = (str(chat_id), int(message_id), int(track_index))
     cached = _subtitle_cache.get(cache_key)
     if cached is not None:
@@ -4148,10 +4220,14 @@ async def filetolink_playlist(token: str, request: Request):
     if not re.fullmatch(r"[A-Za-z0-9_-]{8,64}", token):
         raise HTTPException(status_code=404, detail="Playlist does not exist")
     from bot.helper.ext_utils.db_handler import database
+    from bot.helper.ext_utils.stream_links import gone_detail, link_gone
 
     playlist = await database.get_filetolink_playlist(token)
     if not playlist:
         raise HTTPException(status_code=404, detail="Playlist does not exist")
+    reason = link_gone(playlist)
+    if reason:
+        raise HTTPException(status_code=410, detail=gone_detail(reason))
 
     items = []
     for item in playlist.get("items") or []:
@@ -4159,6 +4235,8 @@ async def filetolink_playlist(token: str, request: Request):
         try:
             _decode_stream_route_token(stream_token)
         except HTTPException:
+            continue
+        if link_gone(await _link_record(stream_token)):
             continue
         items.append(
             {
@@ -4189,9 +4267,10 @@ async def _filetolink_playlist_context(
     if not re.fullmatch(r"[A-Za-z0-9_-]{8,64}", playlist_token or ""):
         return None
     from bot.helper.ext_utils.db_handler import database
+    from bot.helper.ext_utils.stream_links import link_gone
 
     playlist = await database.get_filetolink_playlist(playlist_token)
-    if not playlist:
+    if not playlist or link_gone(playlist):
         return None
     tokens = [
         str(item.get("token") or "")
@@ -4219,8 +4298,68 @@ async def _filetolink_playlist_context(
 
 @app.api_route("/watch/{token}", methods=["GET"])
 async def watch_media_token(token: str, request: Request):
-    chat_id, message_id = _decode_stream_route_token(token)
+    try:
+        chat_id, message_id = _decode_stream_route_token(token)
+    except HTTPException:
+        merged = await _merged_watch(token, request)
+        if merged is None:
+            raise
+        return merged
     return await watch_media(str(chat_id), message_id, request, filename=token)
+
+
+async def _merged_watch(token: str, request: Request):
+    """Player page for a /stream -m playlist: every part on one timeline."""
+    if not re.fullmatch(r"[A-Za-z0-9_-]{8,64}", token or ""):
+        return None
+    from bot.helper.ext_utils.db_handler import database
+    from bot.helper.ext_utils.stream_links import gone_detail, link_gone, merge_parts
+
+    playlist = await database.get_filetolink_playlist(token)
+    if not playlist or not playlist.get("merged"):
+        return None
+    reason = link_gone(playlist)
+    if reason:
+        raise HTTPException(status_code=410, detail=gone_detail(reason))
+    items = list(playlist.get("items") or [])
+    parts, total = merge_parts(
+        items, list(playlist.get("durs") or []), list(playlist.get("trims") or [])
+    )
+    for part in parts:
+        try:
+            _decode_stream_route_token(part["token"])
+        except HTTPException:
+            raise HTTPException(status_code=404, detail="Playlist is broken") from None
+        part["src"] = f"/stream/{part['token']}?disposition=inline"
+    if not parts:
+        raise HTTPException(status_code=404, detail="Playlist is empty")
+    first = parts[0]
+    name = str(playlist.get("name") or "Merged video")
+    return templates.TemplateResponse(request, "player.html", {
+        "file_name": name,
+        "file_url": first["src"],
+        "absolute_file_url": _absolute_public_url(request, first["src"]),
+        "download_url": f"/playlist/{token}",
+        "absolute_download_url": _absolute_public_url(request, f"/playlist/{token}"),
+        "doc_preview_url": "",
+        "file_size": f"{len(parts)} parts",
+        "file_type": "video",
+        "file_extension": _file_extension(first["name"]) or "video",
+        "mime_type": "video/mp4",
+        "subtitles": [],
+        "poster_url": f"/poster/{first['token']}",
+        "tracks_url": "",
+        "playlist": {
+            "name": name,
+            "index": 1,
+            "total": len(parts),
+            "url": f"/playlist/{token}",
+            "previous_url": "",
+            "next_url": "",
+        },
+        "merge": {"parts": parts, "duration": total},
+        "asset_version": _PLAYER_ASSET_VERSION,
+    })
 
 
 @app.api_route("/watch/{chat_id}/{message_id}", methods=["GET"])
@@ -4232,6 +4371,7 @@ async def watch_media(chat_id: str, message_id: int, request: Request, filename:
         pass
 
     _require_stream_token_precheck(request, chat_id, message_id, filename)
+    await _require_live_link(chat_id, message_id)
     client_id, client, message = await get_message_with_stream_client(chat_id, message_id)
 
     try:
@@ -4331,6 +4471,7 @@ async def stream_media(chat_id: str, message_id: int, request: Request, filename
     from bot.core.tg_client import TgClient
 
     _require_stream_token_precheck(request, chat_id, message_id, filename)
+    link_record = await _require_live_link(chat_id, message_id)
     client_id, client, message = await get_message_with_stream_client(chat_id, message_id)
 
     try:
@@ -4362,7 +4503,10 @@ async def stream_media(chat_id: str, message_id: int, request: Request, filename
         if request.headers.get("X-Amaterasu-Go-Fallback") == "1":
             from bot.helper.ext_utils.go_bridge import publish_go_metadata
 
-            await publish_go_metadata(client, chat_id, message_id, media, filename, mime_type)
+            await publish_go_metadata(
+                client, chat_id, message_id, media, filename, mime_type,
+                expires_at=(link_record or {}).get("exp"),
+            )
         
         range_header = request.headers.get("Range")
         etag_seed = unique_id or f"{chat_id}:{message_id}:{file_size}"
@@ -4391,7 +4535,12 @@ async def stream_media(chat_id: str, message_id: int, request: Request, filename
         headers = {
             "Accept-Ranges": "bytes",
             "Content-Type": mime_type,
-            "Cache-Control": "public, max-age=31536000",
+            # A shared cache must not keep serving a link after its -ttl ends.
+            "Cache-Control": (
+                f"private, max-age={max(0, int(link_record['exp'] - wall_time()))}"
+                if (link_record or {}).get("exp")
+                else "public, max-age=31536000"
+            ),
             "Content-Disposition": f"{disposition}; filename*=UTF-8''{encoded_filename}",
             "Content-Length": str(content_length),
             "X-Content-Type-Options": "nosniff",

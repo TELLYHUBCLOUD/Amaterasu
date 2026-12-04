@@ -1675,3 +1675,61 @@ async def test_wzgram_upload_queue_preserves_parts_while_a_consumer_is_alive():
     await asyncio.wait_for(shutdown, timeout=1)
     await asyncio.wait_for(consumer, timeout=1)
     assert consumed == ["active part", "queued part", None]
+
+
+async def test_bot_transfers_use_go_and_fall_back_to_wzgram(monkeypatch, tmp_path):
+    from bot.helper.ext_utils import go_bridge
+
+    monkeypatch.setenv("AMATERASU_GO_SOCKET", "/tmp/go.sock")
+    monkeypatch.setattr(go_bridge, "GO_TRANSFER_MIN_SIZE", 2)
+    big, small = tmp_path / "big.mkv", tmp_path / "thumb.jpg"
+    big.write_bytes(b"xx")
+    small.write_bytes(b"x")
+    go_answer = {"upload": "go:upload", "download": None}
+    native_uploads, native_downloads = [], []
+
+    async def go_upload(_client, path, progress):
+        await progress(2, 2)
+        return go_answer["upload"]
+
+    async def go_download(_client, _file_id, _size, final, progress):
+        if isinstance(go_answer["download"], BaseException):
+            raise go_answer["download"]
+        return go_answer["download"] and final
+
+    async def native_upload(_client, path, **_kwargs):
+        native_uploads.append(path)
+        return f"native:{path}"
+
+    async def native_download(_client, packet):
+        native_downloads.append(packet[2])
+        return "native-download"
+
+    monkeypatch.setattr(go_bridge, "upload_parts", go_upload)
+    monkeypatch.setattr(go_bridge, "download_file", go_download)
+    monkeypatch.setattr(Client, "save_file", native_upload)
+    monkeypatch.setattr(Client, "handle_download", native_download)
+    client = upload_client(premium=False)
+    client.bot_token = "1:fixture"
+    seen = []
+
+    async def progress(current, total):
+        seen.append((current, total))
+
+    assert await client.save_file(str(big), progress=progress) == "go:upload"
+    assert seen == [(2, 2)]
+    assert await client.save_file(str(small)) == f"native:{small}"  # below the Go threshold
+    go_answer["upload"] = None
+    assert await client.save_file(str(big)) == f"native:{big}"
+    assert native_uploads == [str(small), str(big)]
+
+    packet = (object(), str(tmp_path), "out.mkv", False, 2, None, ())
+    assert await client.handle_download(packet) == "native-download"
+    go_answer["download"] = True
+    assert os.path.normpath(await client.handle_download(packet)) == str(tmp_path / "out.mkv")
+    go_answer["download"] = pyrogram.StopTransmission()
+    assert await client.handle_download(packet) is None
+    assert await client.handle_download((object(), str(tmp_path), "m", True, 2, None, ())) == "native-download"
+    client.bot_token = None  # user sessions stay on WZGram
+    assert await client.handle_download(packet) == "native-download"
+    assert len(native_downloads) == 3

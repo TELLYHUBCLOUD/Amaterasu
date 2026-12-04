@@ -1,6 +1,7 @@
 from html import escape
 
 from .. import LOGGER, user_data
+from ..core.config_manager import Config
 from ..helper.ext_utils.bot_utils import (
     get_telegraph_list,
     new_task,
@@ -9,8 +10,10 @@ from ..helper.ext_utils.bot_utils import (
 from ..helper.mirror_leech_utils.gdrive_utils.search import GoogleDriveSearch
 from ..helper.telegram_helper.button_build import ButtonMaker
 from ..helper.telegram_helper.message_utils import edit_message, send_message
+from .rc_search import run_rclone_search
 
 _OPTIONS_PREFIX = "Choose list options for:\n"
+_DEST_PREFIX = "Choose search destination for:\n"
 
 
 def _parse_bool(value):
@@ -137,5 +140,39 @@ async def gdrive_search(_, message):
         )
     user_id = message.from_user.id
     key = message.text.split(maxsplit=1)[1].strip()
+    if Config.RCLONE_REMOTE:
+        buttons = ButtonMaker()
+        buttons.data_button("Google Drive", f"list_dest {user_id} gdrive")
+        buttons.data_button("Rclone", f"list_dest {user_id} rclone")
+        buttons.data_button("✕ CANCEL", f"list_dest {user_id} cancel", "footer")
+        await send_message(
+            message, f"{_DEST_PREFIX}<code>{escape(key)}</code>", buttons.build_menu(2)
+        )
+        return
     buttons = await list_buttons(user_id)
     await send_message(message, _options_message(key), buttons)
+
+
+@new_task
+async def select_dest(_, query):
+    user_id = query.from_user.id
+    message = query.message
+    data = query.data.split()
+    if user_id != int(data[1]):
+        return await query.answer(text="Not Yours!", show_alert=True)
+    await query.answer()
+    if data[2] == "cancel":
+        return await edit_message(message, "<i>List has been canceled!</i>")
+    text = getattr(message, "text", "") or ""
+    key = text.removeprefix(_DEST_PREFIX).strip() if text.startswith(_DEST_PREFIX) else ""
+    if not key:
+        return await edit_message(
+            message,
+            "<i>This search menu has expired. Run the list command again.</i>",
+        )
+    if data[2] == "gdrive":
+        buttons = await list_buttons(user_id)
+        return await edit_message(message, _options_message(key), buttons)
+    await run_rclone_search(
+        message, key.split(), user_id, getattr(message, "reply_to_message", None)
+    )

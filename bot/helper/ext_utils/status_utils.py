@@ -41,6 +41,7 @@ class MirrorStatus:
     STATUS_METADATA = "Metadata"
     STATUS_ENCODE = "Encode"
     STATUS_MERGE = "Merge"
+    STATUS_SEEDR = "Seedr"
 
 
 class EngineStatus:
@@ -63,6 +64,7 @@ class EngineStatus:
         self.STATUS_YT = "Youtube-Api"
         self.STATUS_METADATA = "Metadata"
         self.STATUS_UPHOSTER = "Uphoster"
+        self.STATUS_SEEDR = "Seedr"
 
 
 STATUSES = {
@@ -242,6 +244,7 @@ def _status_icon(status):
         MirrorStatus.STATUS_MERGE: "🔗",
         MirrorStatus.STATUS_METADATA: "🏷",
         MirrorStatus.STATUS_YT: "▶",
+        MirrorStatus.STATUS_SEEDR: "☁",
     }.get(status, "⚙")
 
 
@@ -405,7 +408,7 @@ async def get_readable_message(sid, is_user, page_no=1, status="All", page_step=
                 task.listener.is_torrent
                 or task.listener.is_qbit
                 or task.listener.is_nzb
-            ):
+            ) and not getattr(task.listener, "is_staged_qbit", False):
                 msg += _premium_field(
                     "Select",
                     f"/{BotCommands.SelectCommand[1]}_{task.gid()[:8]}",

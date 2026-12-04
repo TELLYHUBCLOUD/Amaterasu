@@ -1,3 +1,4 @@
+from .auto_leech import auto_leech_listener
 from .autorename import auto_rename_handler, autorename_command
 from .bot_settings import edit_bot_settings, send_bot_settings
 from .broadcast import broadcast
@@ -29,6 +30,7 @@ from .help import arg_usage, bot_help
 from .images import pics_callback, picture_add, pictures
 from .imdb import imdb_callback, imdb_search
 from .mediainfo import mediainfo
+from .memory import memory_callback, memory_stats
 from .mirror_leech import (
     jd_leech,
     jd_mirror,
@@ -54,16 +56,23 @@ from .restart import (
 )
 from .rss import get_rss_menu, rss_listener
 from .search import initiate_search_tools, torrent_search, torrent_search_update
+from .seedr import seedr_clean, seedr_clean_cb, seedr_link, seedr_link_cb
 from .services import log, log_cb, login, ping, start, start_cb
 from .setup import setup_callback, setup_wizard  # Phase 5.8
 from .shell import run_shell
 from .speedtest import speedtest
+from .staged_torrent import qb_stream_leech, qb_stream_mirror
 from .stats import bot_stats, get_packages_version, stats_pages
 from .status import status_pages, task_status
 from .telegraph_upload import telegraph_upload
 from .token_generator import token_generator
 from .uphoster import uphoster
-from .users_settings import edit_user_settings, get_users_settings, send_user_settings
+from .users_settings import (
+    edit_user_settings,
+    get_users_settings,
+    lock_my_session,
+    send_user_settings,
+)
 from .ytdlp import ytdl, ytdl_leech
 
 __all__ = [
@@ -71,6 +80,7 @@ __all__ = [
     "add_sudo",
     "aioexecute",
     "arg_usage",
+    "auto_leech_listener",
     "auto_rename_handler",
     "autorename_command",
     "authorize",
@@ -113,9 +123,12 @@ __all__ = [
     "link_command_handler",
     "log",
     "log_cb",
+    "lock_my_session",
     "login",
     "manage_incomplete_tasks",
     "mediainfo",
+    "memory_callback",
+    "memory_stats",
     "mirror",
     "nzb_leech",
     "nzb_mirror",
@@ -128,6 +141,12 @@ __all__ = [
     "purge_drive",
     "qb_leech",
     "qb_mirror",
+    "qb_stream_leech",
+    "qb_stream_mirror",
+    "seedr_clean",
+    "seedr_clean_cb",
+    "seedr_link",
+    "seedr_link_cb",
     "remove_blacklist",
     "remove_from_queue",
     "remove_sudo",

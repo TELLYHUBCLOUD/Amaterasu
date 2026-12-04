@@ -5,6 +5,7 @@ import logging
 import os
 import re
 import runpy
+from collections import OrderedDict
 from contextlib import suppress
 from pathlib import Path
 from time import monotonic
@@ -285,6 +286,7 @@ async def test_gdrive_clone_respects_explicit_token_preference(
         "Config": config,
         "aiopath": SimpleNamespace(exists=AsyncMock(return_value=personal_token_exists)),
         "excluded_extensions": [],
+        "blacklisted_keywords": [],
         "LOGGER": logging.getLogger(__name__),
         "is_gdrive_link": links["is_gdrive_link"],
         "is_gdrive_id": links["is_gdrive_id"],
@@ -480,16 +482,48 @@ def test_get_media_info_reads_quality_when_audio_stream_is_first():
         "cmd_exec": cmd_exec,
         "json": json,
         "suppress": suppress,
+        "stat": os.stat,
+        "_FFPROBE_CACHE": OrderedDict(),
+        "_FFPROBE_CACHE_SIZE": 128,
     }
     load_top_level_functions(
         MEDIA_UTILS_SOURCE,
-        {"_get_media_quality", "get_media_info"},
+        {"_get_media_quality", "_probe_format_streams", "get_media_info"},
         namespace,
     )
 
     result = asyncio.run(namespace["get_media_info"]("example.mkv", True))
 
     assert result == (125, "1080p", "eng", "spa")
+
+
+def test_ffprobe_result_is_reused_until_the_file_changes(tmp_path):
+    calls = []
+
+    async def cmd_exec(command):
+        calls.append(command[-1])
+        return json.dumps({"format": {"duration": "10"}, "streams": []}), "", 0
+
+    namespace = {"cmd_exec": cmd_exec, "stat": os.stat, "_FFPROBE_CACHE": OrderedDict(),
+                 "_FFPROBE_CACHE_SIZE": 1}
+    load_top_level_functions(MEDIA_UTILS_SOURCE, {"_probe_format_streams"}, namespace)
+    probe = namespace["_probe_format_streams"]
+    first, second = tmp_path / "a.mkv", tmp_path / "b.mkv"
+    first.write_bytes(b"1")
+    second.write_bytes(b"2")
+
+    asyncio.run(probe(str(first)))
+    asyncio.run(probe(str(first)))
+    assert len(calls) == 1
+    first.write_bytes(b"rewritten")  # new size and mtime -> probe again
+    asyncio.run(probe(str(first)))
+    assert len(calls) == 2
+    asyncio.run(probe(str(second)))  # evicts first: the cache holds one entry
+    asyncio.run(probe(str(first)))
+    assert len(calls) == 4
+    asyncio.run(probe(str(tmp_path / "missing.mkv")))
+    asyncio.run(probe(str(tmp_path / "missing.mkv")))
+    assert len(calls) == 6  # unstat-able paths are never cached
 
 
 def test_leech_caption_quality_is_wired_to_media_probe():

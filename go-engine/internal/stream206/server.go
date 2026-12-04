@@ -33,6 +33,9 @@ type metadata struct {
 	MIME     string             `bson:"mime_type"`
 	UniqueID string             `bson:"unique_id"`
 	Media    mtproto.MediaRange `bson:"media"`
+
+	// ExpiresAt is the Unix time a self-expiring FileToLink stops serving (0 = never).
+	ExpiresAt int64 `bson:"expires_at"`
 }
 
 type cacheEntry struct {
@@ -106,6 +109,19 @@ func (s *Server) Configure(cfg config.Stream) error {
 		}()
 	}
 	return nil
+}
+
+// clientIP trusts the tunnel's client header only from a local peer such as cloudflared;
+// otherwise every viewer behind the tunnel would share one rate-limit bucket.
+func clientIP(r *http.Request) string {
+	peer, _, _ := net.SplitHostPort(r.RemoteAddr)
+	if ip := net.ParseIP(peer); ip == nil || !ip.IsLoopback() {
+		return peer
+	}
+	if real := net.ParseIP(strings.TrimSpace(r.Header.Get("CF-Connecting-IP"))); real != nil {
+		return real.String()
+	}
+	return peer
 }
 
 func (s *Server) allow(peer string) bool {
@@ -200,6 +216,16 @@ func (s *Server) lookup(ctx context.Context, cfg config.Stream, db *mongo.Client
 		}
 	}
 	return record, nil
+}
+
+// Forget evicts a cached lookup after Python deletes a link's metadata.
+func (s *Server) Forget(key string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if item := s.cache[key]; item != nil {
+		s.order.Remove(item)
+		delete(s.cache, key)
+	}
 }
 
 func parseRange(raw string, size int64) (start, end int64, valid bool) {
@@ -316,7 +342,15 @@ func (w *resumedRange) FlushError() error { return http.NewResponseController(w.
 func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	purpose, token, _ := strings.Cut(strings.TrimPrefix(r.URL.Path, "/"), "/")
 	if purpose != "stream" && purpose != "dl" {
-		http.NotFound(w, r)
+		// Go can be the public entry: every other page is Python's.
+		s.mu.Lock()
+		fallback := s.fallback
+		s.mu.Unlock()
+		if fallback == nil {
+			http.NotFound(w, r)
+			return
+		}
+		fallback.ServeHTTP(w, r)
 		return
 	}
 	w.Header().Set("Access-Control-Allow-Origin", "*")
@@ -332,8 +366,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
-	peer, _, _ := net.SplitHostPort(r.RemoteAddr)
-	if !s.allow(peer) {
+	if !s.allow(clientIP(r)) {
 		w.Header().Set("Retry-After", "60")
 		http.Error(w, "rate limit exceeded", http.StatusTooManyRequests)
 		return
@@ -363,6 +396,10 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	record, err := s.lookup(r.Context(), cfg, db, key)
 	if err != nil || record.Media.Size <= 0 {
 		usePython()
+		return
+	}
+	if record.ExpiresAt > 0 && time.Now().Unix() >= record.ExpiresAt {
+		http.Error(w, "this link has expired", http.StatusGone)
 		return
 	}
 	auth, ok := s.engine.ForBot(record.BotID)

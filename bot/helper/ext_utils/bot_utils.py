@@ -393,6 +393,7 @@ _SWITCH_ARGS = {
     "-fd",
     "-fu",
     "-sync",
+    "-fwd",
     "-hl",
     "-doc",
     "-med",
@@ -404,6 +405,11 @@ _SWITCH_ARGS = {
     "--stream",
     "--c2c",
     "--merge",
+    "-ssar",
+    "-ad",
+    "-seedr",
+    "-ssd",
+    "-dup",
 }
 
 _OPTIONAL_VALUE_ARGS = {
@@ -416,7 +422,7 @@ _OPTIONAL_VALUE_ARGS = {
     "-en",
 }
 
-_SINGLE_VALUE_ARGS = {"-i"}
+_SINGLE_VALUE_ARGS = {"-i", "-id"}
 
 _RCLONE_PATH = re_compile(r"^(?:mrcc:)?[A-Za-z_][^:\s]*:.+")
 

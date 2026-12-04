@@ -968,6 +968,11 @@ class HypertgDownload(HypertgTransfer):
                             staged.replace(destination)
                             self._obj._processed_bytes = result
                             return final
+                        if result is not None:
+                            LOGGER.warning(
+                                "Go HyperDL returned %s of %s bytes; using the Python path",
+                                result, self.file_size,
+                            )
                 except (StopTransmission, CancelledError):
                     return None
                 except GoFloodWait as wait:
@@ -979,8 +984,8 @@ class HypertgDownload(HypertgTransfer):
                         }
                         if ready:
                             fid_map = ready
-                except OSError:
-                    pass
+                except OSError as error:
+                    LOGGER.warning("Go HyperDL failed (%s); using the Python path", error)
                 self._obj._processed_bytes = 0
 
         active_clients = self._active_clients = list(fid_map)

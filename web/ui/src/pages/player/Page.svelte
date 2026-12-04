@@ -47,6 +47,7 @@
     poster_url: string;
     tracks_url: string;
     playlist: PlaylistContext | null;
+    merge?: { parts: unknown[]; duration: number } | null;
   }
 
   let { data }: { data: PlayerData } = $props();
@@ -87,6 +88,7 @@
       posterUrl: d.poster_url,
       tracksUrl: d.tracks_url,
       playlist,
+      merge: d.merge ?? null,
     };
     installLucideShim();
     createIcons();

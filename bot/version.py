@@ -6,7 +6,7 @@ def get_version() -> str:
     :rtype: str
     """
     MAJOR = "1"
-    MINOR = "7"
+    MINOR = "8"
     PATCH = "0"
     return f"v{MAJOR}.{MINOR}.{PATCH}"
 

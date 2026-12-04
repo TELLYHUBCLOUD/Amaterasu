@@ -49,7 +49,23 @@ case "${USE_GO_ENGINE,,}" in
     1|true|yes|on)
         if command -v amaterasu-go >/dev/null 2>&1 && socket_dir="$(mktemp -d)"; then
             export AMATERASU_GO_SOCKET="$socket_dir/engine.sock"
-            amaterasu-go --sock "$AMATERASU_GO_SOCKET" --stream-port "${AMATERASU_GO_STREAM_PORT:-8081}" &
+            export AMATERASU_GO_STREAM_PORT="${AMATERASU_GO_STREAM_PORT:-8081}"
+            # Keep the sidecar alive; the bot re-registers its tokens when it comes back.
+            (
+                trap 'kill -TERM "$child" 2>/dev/null; wait "$child" 2>/dev/null; exit 0' TERM INT
+                delay=1
+                while :; do
+                    rm -f "$AMATERASU_GO_SOCKET"  # a crashed run leaves its socket file behind
+                    started=$SECONDS
+                    amaterasu-go --sock "$AMATERASU_GO_SOCKET" --stream-port "$AMATERASU_GO_STREAM_PORT" &
+                    child=$!
+                    wait "$child"
+                    code=$?
+                    if (( SECONDS - started > 60 )); then delay=1; elif (( delay < 30 )); then delay=$(( delay * 2 )); fi
+                    echo "[start] amaterasu-go exited with $code; restarting in ${delay}s" >&2
+                    sleep "$delay" & wait $!  # wait, unlike sleep, lets the TERM trap run at once
+                done
+            ) &
             go_pid=$!
             python3 -m bot &
             bot_pid=$!

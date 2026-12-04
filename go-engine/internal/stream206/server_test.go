@@ -166,3 +166,56 @@ func TestDecodesPythonMongoMetadata(t *testing.T) {
 		t.Fatalf("unexpected decoded media metadata: %+v", record)
 	}
 }
+
+func TestExpiredLinkIsGoneAndForgetEvicts(t *testing.T) {
+	s := fixtureServer(fixtureEngine{data: []byte("0123456789")})
+	entry := s.cache["-10042:7"].Value.(cacheEntry)
+	entry.value.ExpiresAt = time.Now().Add(-time.Second).Unix()
+	s.cache["-10042:7"].Value = entry
+	for _, path := range []string{"/stream/", "/dl/"} {
+		response := httptest.NewRecorder()
+		s.ServeHTTP(response, httptest.NewRequest(http.MethodGet, path+fixtureToken, nil))
+		if response.Code != http.StatusGone {
+			t.Fatalf("expired %s returned %d", path, response.Code)
+		}
+	}
+	s.Forget("-10042:7")
+	if _, ok := s.cache["-10042:7"]; ok || s.order.Len() != 0 {
+		t.Fatal("Forget left the cached lookup behind")
+	}
+}
+
+func TestNonStreamPathsGoToPython(t *testing.T) {
+	s := New(fixtureEngine{})
+	rec := httptest.NewRecorder()
+	s.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/app/settings", nil))
+	if rec.Code != http.StatusNotFound {
+		t.Fatalf("without Python, got %d", rec.Code)
+	}
+	s.fallback = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte("python " + r.Method + " " + r.URL.Path))
+	})
+	rec = httptest.NewRecorder()
+	s.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/app/settings", nil))
+	if rec.Body.String() != "python POST /app/settings" {
+		t.Fatalf("got %q", rec.Body.String())
+	}
+}
+
+func TestClientIPTrustsTunnelHeaderOnlyFromLoopback(t *testing.T) {
+	r := httptest.NewRequest(http.MethodGet, "/stream/x", nil)
+	r.Header.Set("CF-Connecting-IP", "203.0.113.9")
+	r.RemoteAddr = "127.0.0.1:5000"
+	if got := clientIP(r); got != "203.0.113.9" {
+		t.Fatalf("loopback peer: got %q", got)
+	}
+	r.RemoteAddr = "198.51.100.7:5000"
+	if got := clientIP(r); got != "198.51.100.7" {
+		t.Fatalf("remote peer must not be able to spoof: got %q", got)
+	}
+	r.RemoteAddr = "127.0.0.1:5000"
+	r.Header.Set("CF-Connecting-IP", "not-an-ip")
+	if got := clientIP(r); got != "127.0.0.1" {
+		t.Fatalf("bad header: got %q", got)
+	}
+}

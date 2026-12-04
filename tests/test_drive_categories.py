@@ -59,6 +59,7 @@ async def test_mirror_destination(source, enabled, destination, category, expect
         user_data={17: settings},
         categories_dict={},
         excluded_extensions=[],
+        blacklisted_keywords=[],
         is_gdrive_id=lambda value: value in {DEFAULT_ID, CATEGORY_ID},
         is_rclone_path=lambda value: value.startswith("remote:"),
         is_gdrive_link=lambda value: False,

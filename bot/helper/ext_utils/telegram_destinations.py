@@ -226,3 +226,56 @@ def select_named_leech_dumps(dumps, requested):
             seen.add(destination_key)
             selected.append(item)
     return selected
+
+
+def resolve_clone_destinations(requested, dumps, saved=None, fallback="", user_id=None):
+    """Resolve Telegram clone targets into unique ``(chat_id, topic_id)`` pairs.
+
+    ``requested`` is the ``-ud`` value: comma or space separated names from the
+    user's Leech Dumps (``all`` picks every dump) or raw ``id``/``@username``/
+    ``pm``/``id|topic`` targets. Without it the user's saved clone destinations
+    are used, then ``fallback`` (the owner's LEECH_DUMP_CHAT).
+    """
+    by_name = {
+        " ".join(name.split()).casefold(): (chat_id, topic_id)
+        for name, chat_id, topic_id in dumps
+    }
+    requested = " ".join(str(requested or "").split())
+    if requested.casefold() == "all":
+        items = list(by_name.values())
+    elif requested.casefold() in by_name:
+        items = [requested]
+    elif "," in requested:
+        items = [part.strip() for part in requested.split(",") if part.strip()]
+    elif requested:
+        items = requested.split()
+    else:
+        items = list(saved.values()) if isinstance(saved, dict) else []
+        if not items and fallback:
+            items = [fallback]
+    if not items:
+        raise ValueError(
+            "No clone destination! Use -ud, or set one in Clone Settings."
+        )
+
+    seats = []
+    seen = set()
+    for item in items:
+        if isinstance(item, tuple):
+            seat = item
+        else:
+            seat = by_name.get(str(item).strip().casefold())
+            if seat is None:
+                try:
+                    seat = parse_leech_dump_destination(item, user_id)
+                except ValueError:
+                    available = ", ".join(html_escape(entry[0]) for entry in dumps) or "None"
+                    raise ValueError(
+                        f"Unknown clone destination '{html_escape(str(item))}'. Use a "
+                        f"Leech Dump name ({available}), a chat ID, @username, or pm."
+                    ) from None
+        key = _destination_key(*seat)
+        if key not in seen:
+            seen.add(key)
+            seats.append(seat)
+    return seats

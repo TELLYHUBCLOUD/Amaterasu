@@ -24,6 +24,7 @@ langcodes
 language-data
 jinja2
 lxml
+markdown
 natsort
 par2cmdline-turbo
 pillow
@@ -31,6 +32,7 @@ psutil
 pycountry
 python-magic
 pytz
+pyyaml
 qbittorrent-api
 niquests
 speedtest-cli

@@ -54,11 +54,19 @@ from ..ext_utils.media_utils import (
     get_document_type,
     normalize_encode_profile,
 )
+from ..ext_utils.smart_autorename import (
+    apply_listener_smart_autorename,
+    resolve_listener_media_id,
+)
 from ..ext_utils.merge_order import episode_sort_key, natural_key
 from ..ext_utils.merge_media import validate_merge_encode_profile
 from ..ext_utils.multi_leech_utils import paginate_text_blocks
 from ..ext_utils.status_utils import get_readable_file_size, get_readable_time
-from ..ext_utils.task_manager import check_running_tasks, start_from_queued
+from ..ext_utils.task_manager import (
+    check_blacklisted_keywords,
+    check_running_tasks,
+    start_from_queued,
+)
 from ..mirror_leech_utils.uphoster_utils.multi_upload import MultiUphosterUpload
 from ..mirror_leech_utils.gdrive_utils.upload import GoogleDriveUpload
 from ..mirror_leech_utils.rclone_utils.transfer import RcloneTransferHelper
@@ -71,8 +79,10 @@ from ..mirror_leech_utils.status_utils.queue_status import QueueStatus
 from ..mirror_leech_utils.status_utils.rclone_status import RcloneStatus
 from ..mirror_leech_utils.status_utils.telegram_status import TelegramStatus
 from ..mirror_leech_utils.status_utils.yt_status import YtStatus
+from ..mirror_leech_utils.telegram_utils.clone import restricted_runs
 from ..mirror_leech_utils.upload_utils.telegram_uploader import TelegramUploader
 from ..mirror_leech_utils.youtube_utils.youtube_upload import YouTubeUpload
+from ..telegram_helper.bot_commands import BotCommands
 from ..telegram_helper.button_build import ButtonMaker
 from ..telegram_helper.message_utils import (
     delete_message,
@@ -95,6 +105,12 @@ def _stream_route_token(chat_id, message_id):
 def _premium_row(label, value, *, code=True, branch="├─"):
     rendered = f"<code>{value}</code>" if code else str(value)
     return f"{branch} <b>{label}</b> : {rendered}\n"
+
+
+def _bot_pm_button():
+    buttons = ButtonMaker()
+    buttons.url_button("📥 View in Bot PM", f"https://t.me/{TgClient.BNAME}")
+    return buttons.build_menu(1)
 
 
 def _completion_header(title, task_name, icon):
@@ -556,6 +572,13 @@ class TaskListener(TaskConfig):
         self.size = await get_path_size(dl_path)
         self.is_file = await aiopath.isfile(dl_path)
 
+        is_bl, bl_kw = await check_blacklisted_keywords(self, self.name)
+        if is_bl:
+            await self.on_download_error(
+                f"Task cancelled! Name contains blacklisted keyword: {bl_kw}"
+            )
+            return
+
         if self.seed:
             up_dir = self.up_dir = f"{self.dir}10000"
             up_path = f"{self.up_dir}/{self.name}"
@@ -735,6 +758,28 @@ class TaskListener(TaskConfig):
 
         self.name = up_path.replace(f"{up_dir}/", "").split("/", 1)[0]
         self.size = await get_path_size(up_dir)
+
+        if self.is_leech and getattr(self, "media_id", ""):
+            await resolve_listener_media_id(self, up_path)
+
+        if (
+            self.is_leech
+            and getattr(self, "smart_autorename", False)
+            and not self.compress
+            and not getattr(self, "custom_name", "")
+            and not self.name_swap
+        ):
+            up_path, smart_error = await apply_listener_smart_autorename(
+                self,
+                up_path,
+                self.user_dict.get("LEECH_PREFIX") or Config.LEECH_PREFIX or "",
+                self.user_dict.get("LEECH_SUFFIX") or Config.LEECH_SUFFIX or "",
+            )
+            if smart_error:
+                await send_message(self.message, smart_error)
+                await self.on_upload_error(smart_error)
+                return
+            self.size = await get_path_size(up_path)
 
         if self.is_leech and not self.compress:
             await self.proceed_split(up_path, gid)
@@ -1006,7 +1051,8 @@ class TaskListener(TaskConfig):
             "<b>✦ MULTI LEECH COMPLETE — CONTINUED</b>\n\n",
         )
 
-        target = self.user_id if self.bot_pm else getattr(
+        private_output = getattr(self, "private_output", False)
+        target = self.user_id if self.bot_pm or private_output else getattr(
             self.multi_leech_summary, "anchor_message", self.message
         )
         for page_index, page in enumerate(pages):
@@ -1014,7 +1060,7 @@ class TaskListener(TaskConfig):
             if page_index < len(pages) - 1:
                 await sleep(1)
 
-        if self.bot_pm and self.is_super_chat:
+        if (self.bot_pm or private_output) and self.is_super_chat:
             await send_message(
                 getattr(self.multi_leech_summary, "anchor_message", self.message),
                 (
@@ -1050,7 +1096,12 @@ class TaskListener(TaskConfig):
             await database.rm_complete_task(
                 self.message.link or f"pm:{self.user_id}:{self.message.id}"
             )
-        if self.is_yt:
+        # Test doubles and older listeners may predate these attributes.
+        is_tg_clone = getattr(self, "is_tg_clone", False)
+        private_output = getattr(self, "private_output", False)
+        if is_tg_clone:
+            completion_title, completion_icon = "CLONE COMPLETE", "♻"
+        elif self.is_yt:
             completion_title, completion_icon = "YOUTUBE UPLOAD COMPLETE", "▶"
         elif self.is_leech:
             completion_title, completion_icon = "LEECH COMPLETE", "📤"
@@ -1065,7 +1116,49 @@ class TaskListener(TaskConfig):
         msg += _premium_row("In Mode", self.mode[0], code=False)
         msg += _premium_row("Out Mode", self.mode[1], code=False)
         LOGGER.info(f"Task Done: {self.name}")
-        if self.is_yt:
+        if is_tg_clone:
+            stats = self.clone_stats
+            buttons = ButtonMaker()
+            msg += _premium_row("Copied", f"{stats['copied']} of {stats['asked']}")
+            msg += _premium_row("Destinations", stats["dests"])
+            if stats["dropped"]:
+                msg += _premium_row("Filtered Out", stats["dropped"])
+            if stats["failed"]:
+                msg += _premium_row("Failed", stats["failed"])
+            if stats["dead"]:
+                msg += _premium_row("Skipped Chats", len(stats["dead"]))
+            if stats["restricted"]:
+                msg += _premium_row("Restricted", len(stats["restricted"]))
+            msg += _premium_row("Task By", self.tag, code=False, branch="╰─")
+            msg += "\n<b>✦ ACTION PERFORMED</b>\n\n"
+            if stats["copied"]:
+                msg += (
+                    f"╰─ <b>Result</b> : <i>Messages relayed to {stats['dests']} "
+                    f"{'chats' if stats['dests'] != 1 else 'chat'}</i>\n"
+                )
+            else:
+                msg += (
+                    "╰─ <b>Result</b> : <i>Nothing could be copied, the source "
+                    "chat restricts forwarding</i>\n"
+                )
+            if stats["restricted"]:
+                runs, total = restricted_runs(stats["restricted"])
+                msg += (
+                    f"\n⚠️ <i>{len(stats['restricted'])} messages have "
+                    "forwarding restricted and were skipped. Fetch them with:</i>"
+                )
+                base = stats["link"].rsplit("/", 1)[0]
+                leech_cmd = BotCommands.LeechCommand
+                leech_cmd = leech_cmd[0] if isinstance(leech_cmd, list) else leech_cmd
+                for lo, hi in runs:
+                    span = f"{lo}" if lo == hi else f"{lo}-{hi}"
+                    msg += f"\n<code>/{leech_cmd} {base}/{span}</code>"
+                if total > len(runs):
+                    msg += f"\n<i>and {total - len(runs)} more ranges</i>"
+            if link:
+                buttons.url_button("🔗 View Copy", link, style=ButtonStyle.PRIMARY)
+            await send_message(self.message, msg, buttons.build_menu(1))
+        elif self.is_yt:
             buttons = ButtonMaker()
             if mime_type == "Folder/Playlist":
                 msg += _premium_row("Type", "Playlist")
@@ -1133,7 +1226,7 @@ class TaskListener(TaskConfig):
                     files, mime_type
                 )
 
-            if multi_leech_summary is None and self.bot_pm:
+            if multi_leech_summary is None and (self.bot_pm or private_output):
                 pmsg = msg
                 pmsg += "<b>✦ ACTION PERFORMED</b>\n\n"
                 pmsg += (
@@ -1141,7 +1234,11 @@ class TaskListener(TaskConfig):
                     "<i>File(s) have been sent to User PM</i>\n"
                 )
                 if self.is_super_chat:
-                    await send_message(self.message, pmsg)
+                    await send_message(
+                        self.message,
+                        pmsg,
+                        _bot_pm_button() if private_output else None,
+                    )
 
             if multi_leech_summary is not None:
                 if multi_snapshot is not None:
@@ -1149,7 +1246,11 @@ class TaskListener(TaskConfig):
             elif not files and not self.is_super_chat:
                 await send_message(self.message, msg, photo=self.thumb or "IMAGES")
             else:
-                log_chat = self.user_id if self.bot_pm else self.message
+                log_chat = (
+                    self.user_id
+                    if (self.bot_pm or private_output)
+                    else self.message
+                )
                 msg += "<b>✦ FILES LIST</b>\n\n"
                 fmsg = ""
                 for index, (link, name) in enumerate(files.items(), start=1):
@@ -1268,7 +1369,11 @@ class TaskListener(TaskConfig):
                 if rclone_path and Config.RCLONE_SERVE_URL and not self.private_link:
                     remote, rpath = rclone_path.split(":", 1)
                     url_path = rutils.quote(f"{rpath}")
-                    share_url = f"{Config.RCLONE_SERVE_URL}/{remote}/{url_path}"
+                    share_url = (
+                        f"{Config.RCLONE_SERVE_URL}/{remote}/{url_path}"
+                        if Config.RCLONE_USE_REMOTE_PREFIX
+                        else f"{Config.RCLONE_SERVE_URL}/{url_path}"
+                    )
                     if mime_type == "Folder":
                         share_url += "/"
                     buttons.url_button(
@@ -1309,12 +1414,15 @@ class TaskListener(TaskConfig):
                 group_msg += multi_link_msg + "\n"
                 msg += multi_link_msg + "\n"
 
-            if self.bot_pm and self.is_super_chat:
+            if (self.bot_pm or private_output) and self.is_super_chat:
                 await send_message(self.user_id, msg, button, photo=self.thumb or "IMAGES")
 
             if hasattr(Config, "MIRROR_LOG_ID") and Config.MIRROR_LOG_ID:
                 await send_message(Config.MIRROR_LOG_ID, msg, button, photo=self.thumb or "IMAGES")
 
+            if private_output and self.is_super_chat:
+                # Links stay in the user's PM; the group only gets the PM shortcut.
+                button = _bot_pm_button()
             await send_message(self.message, group_msg, button, photo=self.thumb or "IMAGES")
         if self.is_merge:
             await self.update_merge_plan_status("completed", locked=True)
@@ -1367,6 +1475,13 @@ class TaskListener(TaskConfig):
                 del task_dict[self.mid]
             count = len(task_dict)
         await self.remove_from_same_dir(error)
+        if magnet_id := getattr(self, "_alldebrid_magnet_id", 0) or 0:
+            from ..mirror_leech_utils.download_utils.alldebrid_resolver import (
+                delete_magnet,
+            )
+
+            await delete_magnet(magnet_id)
+            self._alldebrid_magnet_id = 0
         msg = (
             (
                 _completion_header("LIMIT BREACHED", self.name, "!")

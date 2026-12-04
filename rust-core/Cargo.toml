@@ -8,11 +8,8 @@ rust-version = "1.85"
 crate-type = ["cdylib"]
 
 [dependencies]
-aes = "0.8"
-crc32fast = "1.4"
 pyo3 = { version = "=0.30.1", features = ["abi3-py311"] }
 regex = "1.12"
-sha2 = "0.10"
 
 [profile.release]
 lto = "thin"

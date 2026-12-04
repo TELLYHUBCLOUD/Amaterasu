@@ -85,6 +85,7 @@ async def test_merge_upload_excludes_episode_sources(tmp_path, outcome):
         "guess_type": guess_type, "sync_to_async": sync_to_async, "mkdtemp": mkdtemp,
         "move": AsyncMock(side_effect=move), "check_running_tasks": AsyncMock(return_value=(False, None)),
         "start_from_queued": AsyncMock(), "update_status_message": AsyncMock(),
+        "check_blacklisted_keywords": AsyncMock(return_value=(False, None)),
         "TelegramUploader": Uploader, "TelegramStatus": lambda *_args: object(),
     }
     tree = ast.parse((ROOT / "bot/helper/listeners/task_listener.py").read_text(encoding="utf-8"))
